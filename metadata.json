@@ -1,0 +1,6 @@
+{
+  "name": "SwitchClone",
+  "description": "Open-source Android Phone Clone, high-speed offline file transfer, and encrypted multi-part Telegram Cloud Backup & Restore by AAKIF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

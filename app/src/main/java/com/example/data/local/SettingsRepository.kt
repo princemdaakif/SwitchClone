@@ -1,0 +1,266 @@
+package com.example.data.local
+
+import android.content.Context
+import android.os.Build
+import androidx.compose.runtime.Immutable
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.backup.BackupCryptoEngine
+import com.example.backup.BackupScheduleMode
+import com.example.backup.TelegramChunkPreset
+import com.example.data.model.AppLanguage
+import com.example.data.model.ThemeAccentPreset
+import com.example.data.model.ThemeMode
+import com.example.util.Formatters
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import java.security.SecureRandom
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "swiftclone_prefs")
+
+@Immutable
+data class AppSettings(
+    val setupCompleted: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.LIGHT,
+    val accentPreset: ThemeAccentPreset = ThemeAccentPreset.AZURE,
+    val customAccentArgb: Long = 0xFF0B84FE,
+    val dynamicColorEnabled: Boolean = false,
+    val fontScale: Float = 1.0f,
+    val compactUi: Boolean = false,
+    val animationsEnabled: Boolean = true,
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    val notificationsEnabled: Boolean = true,
+    val soundHapticsEnabled: Boolean = true,
+    val appLockEnabled: Boolean = false,
+    val appLockBiometricPreferred: Boolean = true,
+    val appLockPinHash: String = "",
+    val appLockPinSalt: String = "",
+    val hideSensitivePreviews: Boolean = false,
+    val deviceName: String = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}",
+    val shizukuModeEnabled: Boolean = false,
+    val parallelThreads: Int = 3,
+    val autoVerifySha256: Boolean = true,
+    val telegramBackendUrl: String = "",
+    val telegramLinked: Boolean = false,
+    val telegramSessionToken: String = "",
+    val telegramChatLabel: String = "",
+    val telegramBotUsername: String = "",
+    val cloudWifiOnly: Boolean = true,
+    val cloudIncrementalEnabled: Boolean = true,
+    val cloudScheduleMode: BackupScheduleMode = BackupScheduleMode.OFF,
+    val telegramChunkPreset: TelegramChunkPreset = TelegramChunkPreset.SAFE_16MB,
+    val backupNotificationsEnabled: Boolean = true,
+    val sealedSchedulePassphrase: String = "",
+    val backupPasswordSaltHex: String = "",
+    val backupPasswordVerifierHex: String = ""
+) {
+    val hasEncryptionPasswordConfigured: Boolean
+        get() = backupPasswordVerifierHex.isNotBlank()
+
+    val hasPinConfigured: Boolean
+        get() = appLockPinHash.isNotBlank() && appLockPinSalt.isNotBlank()
+}
+
+class SettingsRepository(private val context: Context) {
+    private object Keys {
+        val SETUP_COMPLETED = booleanPreferencesKey("setup_completed")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACCENT_PRESET = stringPreferencesKey("accent_preset")
+        val CUSTOM_ACCENT_ARGB = longPreferencesKey("custom_accent_argb")
+        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val FONT_SCALE = floatPreferencesKey("font_scale")
+        val COMPACT_UI = booleanPreferencesKey("compact_ui")
+        val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val SOUND_HAPTICS_ENABLED = booleanPreferencesKey("sound_haptics_enabled")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val APP_LOCK_BIOMETRIC = booleanPreferencesKey("app_lock_biometric")
+        val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
+        val APP_LOCK_PIN_SALT = stringPreferencesKey("app_lock_pin_salt")
+        val HIDE_SENSITIVE_PREVIEWS = booleanPreferencesKey("hide_sensitive_previews")
+        val DEVICE_NAME = stringPreferencesKey("device_name")
+        val SHIZUKU_MODE = booleanPreferencesKey("shizuku_mode")
+        val PARALLEL_THREADS = intPreferencesKey("parallel_threads")
+        val AUTO_VERIFY_SHA256 = booleanPreferencesKey("auto_verify_sha256")
+        val TG_BACKEND_URL = stringPreferencesKey("tg_backend_url")
+        val TG_LINKED = booleanPreferencesKey("tg_linked")
+        val TG_SESSION_TOKEN = stringPreferencesKey("tg_session_token")
+        val TG_CHAT_LABEL = stringPreferencesKey("tg_chat_label")
+        val TG_BOT_USERNAME = stringPreferencesKey("tg_bot_username")
+        val CLOUD_WIFI_ONLY = booleanPreferencesKey("cloud_wifi_only")
+        val CLOUD_INCREMENTAL = booleanPreferencesKey("cloud_incremental")
+        val CLOUD_SCHEDULE = stringPreferencesKey("cloud_schedule")
+        val TG_CHUNK_PRESET = stringPreferencesKey("tg_chunk_preset")
+        val BACKUP_NOTIFICATIONS = booleanPreferencesKey("backup_notifications")
+        val SEALED_SCHEDULE_PASS = stringPreferencesKey("sealed_schedule_pass")
+        val BACKUP_PW_SALT = stringPreferencesKey("backup_pw_salt")
+        val BACKUP_PW_VERIFIER = stringPreferencesKey("backup_pw_verifier")
+    }
+
+    val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+        val themeMode = runCatching { ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.LIGHT.name) }
+            .getOrDefault(ThemeMode.LIGHT)
+        val accentPreset = runCatching { ThemeAccentPreset.valueOf(prefs[Keys.ACCENT_PRESET] ?: ThemeAccentPreset.AZURE.name) }
+            .getOrDefault(ThemeAccentPreset.AZURE)
+        val language = runCatching { AppLanguage.valueOf(prefs[Keys.APP_LANGUAGE] ?: AppLanguage.SYSTEM.name) }
+            .getOrDefault(AppLanguage.SYSTEM)
+        val scheduleMode = runCatching { BackupScheduleMode.valueOf(prefs[Keys.CLOUD_SCHEDULE] ?: BackupScheduleMode.OFF.name) }
+            .getOrDefault(BackupScheduleMode.OFF)
+        val chunkPreset = runCatching { TelegramChunkPreset.valueOf(prefs[Keys.TG_CHUNK_PRESET] ?: TelegramChunkPreset.SAFE_16MB.name) }
+            .getOrDefault(TelegramChunkPreset.SAFE_16MB)
+
+        AppSettings(
+            setupCompleted = prefs[Keys.SETUP_COMPLETED] ?: false,
+            themeMode = themeMode,
+            accentPreset = accentPreset,
+            customAccentArgb = prefs[Keys.CUSTOM_ACCENT_ARGB] ?: 0xFF0B84FE,
+            dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
+            fontScale = (prefs[Keys.FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.25f),
+            compactUi = prefs[Keys.COMPACT_UI] ?: false,
+            animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
+            appLanguage = language,
+            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            soundHapticsEnabled = prefs[Keys.SOUND_HAPTICS_ENABLED] ?: true,
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            appLockBiometricPreferred = prefs[Keys.APP_LOCK_BIOMETRIC] ?: true,
+            appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH] ?: "",
+            appLockPinSalt = prefs[Keys.APP_LOCK_PIN_SALT] ?: "",
+            hideSensitivePreviews = prefs[Keys.HIDE_SENSITIVE_PREVIEWS] ?: false,
+            deviceName = prefs[Keys.DEVICE_NAME]
+                ?: "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}",
+            shizukuModeEnabled = prefs[Keys.SHIZUKU_MODE] ?: false,
+            parallelThreads = prefs[Keys.PARALLEL_THREADS] ?: 3,
+            autoVerifySha256 = prefs[Keys.AUTO_VERIFY_SHA256] ?: true,
+            telegramBackendUrl = prefs[Keys.TG_BACKEND_URL] ?: "",
+            telegramLinked = prefs[Keys.TG_LINKED] ?: false,
+            telegramSessionToken = prefs[Keys.TG_SESSION_TOKEN] ?: "",
+            telegramChatLabel = prefs[Keys.TG_CHAT_LABEL] ?: "",
+            telegramBotUsername = prefs[Keys.TG_BOT_USERNAME] ?: "",
+            cloudWifiOnly = prefs[Keys.CLOUD_WIFI_ONLY] ?: true,
+            cloudIncrementalEnabled = prefs[Keys.CLOUD_INCREMENTAL] ?: true,
+            cloudScheduleMode = scheduleMode,
+            telegramChunkPreset = chunkPreset,
+            backupNotificationsEnabled = prefs[Keys.BACKUP_NOTIFICATIONS] ?: true,
+            sealedSchedulePassphrase = prefs[Keys.SEALED_SCHEDULE_PASS] ?: "",
+            backupPasswordSaltHex = prefs[Keys.BACKUP_PW_SALT] ?: "",
+            backupPasswordVerifierHex = prefs[Keys.BACKUP_PW_VERIFIER] ?: ""
+        )
+    }
+
+    suspend fun setSetupCompleted(completed: Boolean) { context.dataStore.edit { it[Keys.SETUP_COMPLETED] = completed } }
+    suspend fun setThemeMode(mode: ThemeMode) { context.dataStore.edit { it[Keys.THEME_MODE] = mode.name } }
+    suspend fun setAccentPreset(preset: ThemeAccentPreset) { context.dataStore.edit { it[Keys.ACCENT_PRESET] = preset.name } }
+    suspend fun setCustomAccentArgb(argb: Long) {
+        context.dataStore.edit {
+            it[Keys.ACCENT_PRESET] = ThemeAccentPreset.CUSTOM.name
+            it[Keys.CUSTOM_ACCENT_ARGB] = argb
+        }
+    }
+    suspend fun setDynamicColorEnabled(enabled: Boolean) { context.dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled } }
+    suspend fun setFontScale(scale: Float) { context.dataStore.edit { it[Keys.FONT_SCALE] = scale.coerceIn(0.85f, 1.25f) } }
+    suspend fun setCompactUi(compact: Boolean) { context.dataStore.edit { it[Keys.COMPACT_UI] = compact } }
+    suspend fun setAnimationsEnabled(enabled: Boolean) { context.dataStore.edit { it[Keys.ANIMATIONS_ENABLED] = enabled } }
+    suspend fun setAppLanguage(lang: AppLanguage) { context.dataStore.edit { it[Keys.APP_LANGUAGE] = lang.name } }
+    suspend fun setNotificationsEnabled(enabled: Boolean) { context.dataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled } }
+    suspend fun setSoundHapticsEnabled(enabled: Boolean) { context.dataStore.edit { it[Keys.SOUND_HAPTICS_ENABLED] = enabled } }
+    suspend fun setHideSensitivePreviews(hide: Boolean) { context.dataStore.edit { it[Keys.HIDE_SENSITIVE_PREVIEWS] = hide } }
+    suspend fun setAppLockBiometricPreferred(enabled: Boolean) { context.dataStore.edit { it[Keys.APP_LOCK_BIOMETRIC] = enabled } }
+    suspend fun setAppLockEnabled(enabled: Boolean) { context.dataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled } }
+
+    suspend fun setAppLockPin(pin: String) {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        val hash = Formatters.sha256Bytes("$salt:$pin".toByteArray())
+        context.dataStore.edit {
+            it[Keys.APP_LOCK_PIN_SALT] = salt
+            it[Keys.APP_LOCK_PIN_HASH] = hash
+            it[Keys.APP_LOCK_ENABLED] = true
+        }
+    }
+
+    fun verifyPin(settings: AppSettings, pin: String): Boolean {
+        if (!settings.hasPinConfigured) return true
+        val expected = Formatters.sha256Bytes("${settings.appLockPinSalt}:$pin".toByteArray())
+        return expected == settings.appLockPinHash
+    }
+
+    suspend fun setDeviceName(name: String) {
+        context.dataStore.edit { it[Keys.DEVICE_NAME] = name.trim().ifEmpty { Build.MODEL } }
+    }
+    suspend fun setShizukuMode(enabled: Boolean) { context.dataStore.edit { it[Keys.SHIZUKU_MODE] = enabled } }
+    suspend fun setParallelThreads(count: Int) { context.dataStore.edit { it[Keys.PARALLEL_THREADS] = count.coerceIn(1, 6) } }
+    suspend fun setAutoVerifySha256(enabled: Boolean) { context.dataStore.edit { it[Keys.AUTO_VERIFY_SHA256] = enabled } }
+
+    suspend fun saveTelegramConnection(
+        backendUrl: String,
+        linked: Boolean,
+        sessionToken: String,
+        chatLabel: String,
+        botUsername: String
+    ) {
+        context.dataStore.edit {
+            it[Keys.TG_BACKEND_URL] = backendUrl
+            it[Keys.TG_LINKED] = linked
+            it[Keys.TG_SESSION_TOKEN] = sessionToken
+            it[Keys.TG_CHAT_LABEL] = chatLabel
+            it[Keys.TG_BOT_USERNAME] = botUsername
+        }
+    }
+
+    suspend fun clearTelegramConnection() {
+        context.dataStore.edit {
+            it[Keys.TG_LINKED] = false
+            it[Keys.TG_SESSION_TOKEN] = ""
+            it[Keys.TG_CHAT_LABEL] = ""
+            it[Keys.TG_BOT_USERNAME] = ""
+        }
+    }
+
+    suspend fun setTelegramBackendUrl(url: String) {
+        context.dataStore.edit { it[Keys.TG_BACKEND_URL] = url.trim() }
+    }
+
+    suspend fun setCloudWifiOnly(wifiOnly: Boolean) { context.dataStore.edit { it[Keys.CLOUD_WIFI_ONLY] = wifiOnly } }
+    suspend fun setCloudIncremental(enabled: Boolean) { context.dataStore.edit { it[Keys.CLOUD_INCREMENTAL] = enabled } }
+    suspend fun setCloudSchedule(mode: BackupScheduleMode) { context.dataStore.edit { it[Keys.CLOUD_SCHEDULE] = mode.name } }
+    suspend fun setTelegramChunkPreset(preset: TelegramChunkPreset) { context.dataStore.edit { it[Keys.TG_CHUNK_PRESET] = preset.name } }
+    suspend fun setBackupNotifications(enabled: Boolean) { context.dataStore.edit { it[Keys.BACKUP_NOTIFICATIONS] = enabled } }
+
+    suspend fun saveBackupPasswordVerifier(password: CharArray, sealedSchedulePass: String = "") {
+        val salt = BackupCryptoEngine.generateRandomSalt()
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val verifier = BackupCryptoEngine.computeLocalPasswordVerifier(password, salt)
+        context.dataStore.edit {
+            it[Keys.BACKUP_PW_SALT] = saltHex
+            it[Keys.BACKUP_PW_VERIFIER] = verifier
+            if (sealedSchedulePass.isNotBlank()) {
+                it[Keys.SEALED_SCHEDULE_PASS] = sealedSchedulePass
+            }
+        }
+    }
+
+    suspend fun setSealedSchedulePassphrase(sealed: String) {
+        context.dataStore.edit { it[Keys.SEALED_SCHEDULE_PASS] = sealed }
+    }
+
+    fun verifyBackupPasswordLocal(settings: AppSettings, password: CharArray): Boolean {
+        if (!settings.hasEncryptionPasswordConfigured) return true
+        val salt = settings.backupPasswordSaltHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        return BackupCryptoEngine.computeLocalPasswordVerifier(password, salt) == settings.backupPasswordVerifierHex
+    }
+
+    suspend fun resetAllPreferencesToDefaults() {
+        val keepSetup = true
+        context.dataStore.edit { prefs ->
+            prefs.clear()
+            prefs[Keys.SETUP_COMPLETED] = keepSetup
+        }
+    }
+}

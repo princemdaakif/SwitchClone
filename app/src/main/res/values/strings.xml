@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">SwitchClone</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_clone">Phone Clone</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+    <string name="action_send">Send</string>
+    <string name="action_receive">Receive</string>
+    <string name="setup_title">Quick Setup &amp; Permissions</string>
+    <string name="setup_subtitle">Grant access once so SwitchClone can discover nearby phones and migrate your data offline.</string>
+    <string name="allow_all_permissions">Allow All Permissions</string>
+    <string name="recheck_continue">Recheck &amp; Continue</string>
+    <string name="clone_banner_title">Complete Phone Clone</string>
+    <string name="clone_banner_subtitle">Move contacts, messages, photos, videos &amp; apps to your new phone in 3 easy steps.</string>
+</resources>
