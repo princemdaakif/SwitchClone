@@ -2,78 +2,145 @@
 
 **SwitchClone | Developed by AAKIF** (`@princemdaakif`)
 
-SwitchClone is an open-source Android application built with **Kotlin**, **Jetpack Compose (Material 3)**, and **MVVM Clean Architecture**. It unifies high-speed offline peer-to-peer file sharing, complete Old-to-New Phone Cloning, Local Root & Non-Root App/Device Backup, and an encrypted **Telegram Cloud Backup & Large-File Auto-Split/Merge System** in a modern, customizable dashboard.
+SwitchClone is an open-source Android application built with **Kotlin**, **Jetpack Compose (Material 3)**, and **MVVM Clean Architecture**. It unifies high-speed offline peer-to-peer file sharing, complete Old-to-New Phone Cloning, Local Root / Shizuku / Non-Root App & Device Backup, and an encrypted **Telegram Saved Messages Cloud Backup & Large-File Auto-Split/Merge System** inside a modern, responsive Android UI.
 
 ---
 
 ## Table of Contents
 
-1. [Overview & Core Pillars](#1-overview--core-pillars)
-2. [Telegram Cloud Backup & Auto-Split / Auto-Merge Architecture](#2-telegram-cloud-backup--auto-split--auto-merge-architecture)
-3. [Supported Android Backup & Restore Categories](#3-supported-android-backup--restore-categories)
-4. [Offline Wi-Fi Direct Share & Complete Phone Clone](#4-offline-wi-fi-direct-share--complete-phone-clone)
-5. [Root, Shizuku & Non-Root Capabilities](#5-root-shizuku--non-root-capabilities)
-6. [Modern Material 3 UI, Theme Engine & Security](#6-modern-material-3-ui-theme-engine--security)
-7. [Android Permissions & Platform Limitations](#7-android-permissions--platform-limitations)
-8. [Project Architecture](#8-project-architecture)
-9. [Build & Installation Instructions](#9-build--installation-instructions)
-10. [Telegram Cloud Relay Server Setup](#10-telegram-cloud-relay-server-setup)
-11. [Developer & Open-Source License](#11-developer--open-source-license)
+1. [APK Download & GitHub Releases Pipeline](#1-apk-download--github-releases-pipeline)
+2. [Overview & Core Pillars](#2-overview--core-pillars)
+3. [Official Telegram MTProto Login & Saved Messages Backup Library](#3-official-telegram-mtproto-login--saved-messages-backup-library)
+4. [Automatic Large-File Splitting, Checksum Verification & Auto-Merge](#4-automatic-large-file-splitting-checksum-verification--auto-merge)
+5. [Supported Android Backup & Restore Categories](#5-supported-android-backup--restore-categories)
+6. [Offline Wi-Fi Direct Share & Complete Phone Clone](#6-offline-wi-fi-direct-share--complete-phone-clone)
+7. [Root, Shizuku & Non-Root Capabilities](#7-root-shizuku--non-root-capabilities)
+8. [Redesigned Quick Setup & Permissions UI](#8-redesigned-quick-setup--permissions-ui)
+9. [Modern Material 3 UI, Theme Engine & Security](#9-modern-material-3-ui-theme-engine--security)
+10. [Build & Installation Instructions](#10-build--installation-instructions)
+11. [Telegram MTProto Backend Setup](#11-telegram-mtproto-backend-setup)
+12. [Developer & Open-Source License](#12-developer--open-source-license)
 
 ---
 
-## 1. Overview & Core Pillars
+## 1. APK Download & GitHub Releases Pipeline
+
+### Why No APK Was Previously Listed in GitHub Releases
+An audit of the repository identified two root causes explaining why the GitHub **Releases** tab previously had no downloadable APK asset:
+1. **No GitHub Actions Release Workflow Existed**: The repository previously lacked a `.github/workflows/` pipeline to compile the Android project and attach `.apk` assets to GitHub Releases.
+2. **Release Signing Environment Variables & Version Tags**: `app/build.gradle.kts` configures `signingConfigs.create("release")` to read `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` from environment variables, and GitHub Releases only appear after a version tag (`v*`, such as `v2.0.0`) is pushed or a release workflow is dispatched on GitHub.
+
+### Automated GitHub Actions Release Workflow (`.github/workflows/android-release.yml`)
+The repository now includes [`.github/workflows/android-release.yml`](./.github/workflows/android-release.yml), which automatically:
+- Sets up JDK 21 and Gradle caching on `ubuntu-latest`.
+- Prepares the release keystore (`my-upload-key.jks` with alias `upload` from GitHub Secrets or automatic `keytool` generation) and exports `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD`.
+- Runs the JVM unit test suite (`BackupCryptoAndThemeTest`) to verify AES-256-GCM encryption, multipart `.part001` splitting/merging, and Saved Messages caption metadata parsing.
+- Builds both signed Release (`:app:assembleRelease`) and Debug (`:app:assembleDebug`) APKs.
+- Packages `SwitchClone-<tag>.apk`, `SwitchClone-latest.apk`, `SwitchClone-<tag>-debug.apk`, and `SHA256SUMS.txt`.
+- Uploads the APKs as GitHub Actions workflow artifacts on every push to `main`/`master` and automatically creates/updates a **GitHub Release** whenever a `v*` tag is pushed or when triggered manually via **Actions → Build & Publish SwitchClone Release APK → Run workflow**.
+
+### Direct Download Links & How to Publish a Release Tag
+- **Pre-Built APKs in Repository Root (Verified & Ready Now)**:
+  - Signed Release APK in repo root: [`./SwitchClone-release.apk`](./SwitchClone-release.apk)
+  - Signed Installable APK in repo root: [`./SwitchClone.apk`](./SwitchClone.apk)
+- **GitHub Releases Page (Active Once Pushed / Tagged on GitHub)**:
+  - Latest Release Page: [`../../releases/latest`](../../releases/latest)
+  - All Releases: [`../../releases`](../../releases)
+  - Workflow Runs & Artifacts: [`../../actions/workflows/android-release.yml`](../../actions/workflows/android-release.yml)
+
+To publish a new versioned release with attached APKs on GitHub after pushing this commit:
+```bash
+git tag v2.0.0
+git push origin main --tags
+```
+Or open the repository's **Actions** tab on GitHub, select **Build & Publish SwitchClone Release APK**, and click **Run workflow**.
+
+---
+
+## 2. Overview & Core Pillars
 
 SwitchClone combines four major Android utilities into one cohesive application without duplicate screens or fragmented workflows:
 
 - **Offline High-Speed File Sharing**: Multi-stream TCP over Wi-Fi Direct (`WifiP2pManager`) and LAN sockets with QR pairing, resumable byte-offset transfers, and automatic SHA-256 verification.
 - **Complete Phone Clone Wizard**: Guided Old Device → New Device migration for Contacts, SMS, Call Logs, Installed APKs, Photos, Videos, Music, and Documents.
 - **Local App & Device Backup Center**: Swift Backup-style local backup for APKs, private `/data/data/<package>` app data (Root), Contacts VCF, SMS JSON, Call Logs JSON, Wallpaper, and Wi-Fi configs.
-- **Telegram Cloud Backup & Restore**: Client-side **AES-256-GCM** encrypted cloud backup to a linked private Telegram Bot conversation with automatic large-file splitting (`.part001`, `.part002`, ...), structured part identification headers, checkpointed resumable uploads/downloads, and buffered auto-merge + verification on restore.
+- **Telegram Saved Messages Cloud Backup & Restore**: Official Telegram **MTProto user authentication** (Phone Number + OTP + 2FA Cloud Password if enabled) with client-side **AES-256-GCM** encryption, automatic large-file splitting (`.part001`, `.part002`, ...), a structured **10-Category Saved Messages Backup Library**, and automatic part verification & merging on restore.
 
 ---
 
-## 2. Telegram Cloud Backup & Auto-Split / Auto-Merge Architecture
+## 3. Official Telegram MTProto Login & Saved Messages Backup Library
 
-### Client-Side Zero-Knowledge Encryption
-- Every backup archive (`Complete_Backup_YYYYMMDD_HHmmss.zip`) or single large file is encrypted **on-device** before leaving the phone.
-- **Cipher**: `AES/GCM/NoPadding` (256-bit key, 96-bit random IV per part, 128-bit authentication tag).
-- **Key Derivation**: `PBKDF2WithHmacSHA256` with **120,000 iterations** and a random 16-byte salt per part.
-- **No Hardcoded Bot Tokens**: The Android APK never stores a Telegram Bot Token. Linking uses a short-lived `/start <token>` deep-link handshake mediated by the self-hostable `telegram-backend` service.
+### Official Telegram MTProto User Login (No Bot Chat Required)
+- Connects your **own personal Telegram account** using official Telegram MTProto user login (`auth.SendCode` → `auth.SignIn` → SRP `auth.CheckPassword` if 2FA is enabled).
+- Uploads all encrypted backup parts and manifests directly to your personal **Telegram Saved Messages (`me` / `InputPeerSelf`)** instead of a third-party bot chat.
+- **Zero OTP / Password Storage**:
+  - One-time login codes (OTP) and Telegram 2FA Cloud Passwords are **never stored, logged, or persisted** on the Android device or on the backend.
+  - On Android, `CharArray` buffers holding OTPs, 2FA passwords, and backup encryption passphrases are wiped immediately in `finally { fill('\u0000') }` blocks after transmission, and input fields are cleared on submit.
+- **Hardware-Backed Session Security**:
+  - The Android app encrypts the session bearer token using a dedicated 256-bit **Android KeyStore (`AES/GCM/NoPadding`)** key (`switchclone_mtproto_session_key`) before storing it in DataStore.
+  - The `telegram-backend` hashes bearer tokens with **SHA-256** and encrypts the MTProto `StringSession` at rest using **AES-256-GCM** (`crypto.scryptSync`).
 
-### Automatic Large File Splitting
-- Standard hosted Telegram Bot API enforces a **50 MB upload limit** (`sendDocument`) and a **20 MB download limit** (`getFile`), while self-hosted Local Bot API servers support up to **2000 MB**.
-- SwitchClone queries `/api/telegram/capabilities` before every backup and clamps the split chunk size (`16 MB Bot API Safe`, `19 MB Bot API Max`, `128 MB`, or `512 MB`) so no part ever exceeds the active Telegram limit.
-- Both full multi-category ZIP archives and standalone large files (4K videos, large APKs, RAR/ZIP archives, documents) are streamed through a 64 KB buffer into numbered parts preserving the original filename:
-  - `Complete_Backup_20261207_103000.zip.part001`
-  - `Complete_Backup_20261207_103000.zip.part002`
-  - `Complete_Backup_20261207_103000.zip.part003`
+### 10-Category Structured Saved Messages Backup Library
+> **Important Note on Telegram Saved Messages**: Telegram Saved Messages is a single chat stream, not a native folder filesystem. SwitchClone never falsely claims native Telegram folders are created; instead, it simulates an organized 10-category backup library inside Saved Messages using standardized searchable captions, category hashtags, and encrypted backup manifests.
 
-### Structured Identification Metadata on Every Telegram Part
-Every uploaded part carries structured metadata in its Telegram message caption and indexed manifest so SwitchClone can identify, order, and verify multi-part backups reliably:
+SwitchClone organizes every backup into 10 clear categories displayed inside the app with live backup counts, file counts, total sizes, and latest backup dates:
+
+| # | Category Icon & Title | Category Code | Description |
+| :- | :--- | :--- | :--- |
+| 1 | `📦 SwitchClone Backups` | `SWITCHCLONE_BACKUPS` | Main SwitchClone backup library & multi-category archives |
+| 2 | `📱 Full Device Backup` | `FULL_DEVICE_BACKUP` | Complete supported device backup archives |
+| 3 | `🖼 Photos` | `PHOTOS` | Photo and camera image backup archives |
+| 4 | `🎬 Videos` | `VIDEOS` | Video backup files and split large recordings |
+| 5 | `🎵 Music & Audio` | `MUSIC_AUDIO` | Music tracks, voice notes, and audio recordings |
+| 6 | `📁 Documents` | `DOCUMENTS` | PDFs, office documents, ZIPs, and custom SAF files |
+| 7 | `👥 Contacts` | `CONTACTS` | Contact `.vcf` and metadata backup archives |
+| 8 | `💬 SMS & Call Logs` | `SMS_CALL_LOGS` | Supported SMS and call history communication backups |
+| 9 | `📲 APK Applications` | `APK_APPLICATIONS` | Installed APK files, split APKs, and app information |
+| 10 | `⚙️ System Settings` | `SYSTEM_SETTINGS` | Supported system, display, sound, and device settings backups |
+
+### Standardized Searchable Saved Messages Caption Format
+Every uploaded file part in Saved Messages includes all 9 required identification fields plus searchable hashtags so multipart files remain grouped under their unique `BACKUP_ID`:
 
 ```text
-BACKUP_ID: BKP_20261207_103000
-FILE_NAME: Complete_Backup_20261207_103000.zip
-FILE_ID: FILE_001
-PART: 001/005
-TYPE: FULL_BACKUP
-STATUS: UPLOADED
-SIZE: 16777216
-CHECKSUM: <SHA256_HASH>
+📦 SwitchClone Backups • 📱 Full Device Backup
+BACKUP_ID: BKP_20261207_103000_A1B2
+CATEGORY: FULL_DEVICE_BACKUP
+ORIGINAL_FILENAME: Complete_Backup_20261207_103000.zip
+PART_NUMBER: 001
+TOTAL_PARTS: 005
+FILE_SIZE: 16777216
+BACKUP_DATE: 2026-12-07T10:30:00Z
+SHA256_CHECKSUM: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+DEVICE_ID: DEV_9F8E7D6C5B4A
+#SwitchClone #BKP_20261207_103000_A1B2 #FULL_DEVICE_BACKUP
 ```
-
-### Smart Auto-Download, Verification & Buffered Auto-Merge
-When restoring a backup from Telegram Cloud:
-1. **Part Discovery & Ordering**: Fetches the encrypted manifest and orders all parts strictly by their `PART: XXX/YYY` metadata index (`1..totalParts`), independent of Telegram message arrival order.
-2. **Pre-Flight Completeness & Storage Check**: Verifies that no part index is missing or duplicated and checks device free space via `StatFs`.
-3. **Resumable Part Download & Checksum Verification**: Downloads each `.partNNN` file with HTTP `Range` support (`206 Partial Content`) and verifies its encrypted SHA-256 hash before accepting it.
-4. **Buffered Decryption & Auto-Merge**: Streams each verified part through `AES-256-GCM` decryption in 64 KB buffers directly into the reconstructed original file (`Complete_Backup_20261207_103000.zip` or original large filename) without loading large files into RAM.
-5. **Whole-File Integrity & Safe Cleanup**: Verifies the merged file's SHA-256 checksum against the manifest, extracts categories with strict Zip-Slip canonical path validation, and deletes temporary `.partNNN` files only after verification succeeds.
 
 ---
 
-## 3. Supported Android Backup & Restore Categories
+## 4. Automatic Large-File Splitting, Checksum Verification & Auto-Merge
+
+### Client-Side Zero-Knowledge Encryption
+- Every backup archive (`Complete_Backup_YYYYMMDD_HHmmss.zip`) or standalone large file is encrypted **on-device** before leaving the phone.
+- **Cipher**: `AES/GCM/NoPadding` (256-bit key, 96-bit random IV per part, 128-bit authentication tag).
+- **Key Derivation**: `PBKDF2WithHmacSHA256` with **120,000 iterations** and a random 16-byte salt per part.
+
+### Automatic Large-File Splitting
+- SwitchClone queries `/api/telegram/capabilities` before every backup and splits archives or large files into configurable chunks (`16 MB`, `19 MB`, `128 MB`, or `512 MB`) so no part ever exceeds the active upload limit.
+- Preserves original filenames and extensions with zero-padded part suffixes:
+  - `Complete_Backup.zip.part001`
+  - `Complete_Backup.zip.part002`
+  - `Complete_Backup.zip.part003`
+
+### Smart Restore: Saved Messages Search, Order Verification & Non-Overwriting Auto-Merge
+During restore:
+1. **Saved Messages Search by `BACKUP_ID`**: Queries Saved Messages for all parts matching `BACKUP_ID`, filters out any parts from unrelated backups, and verifies that every part from `001` to `TOTAL_PARTS` is present in exact sequence.
+2. **Per-Part SHA-256 Verification**: Downloads each `.partNNN` file with HTTP `Range` resume support (`206 Partial Content`) and verifies its `SHA256_CHECKSUM` against the signed manifest.
+3. **Buffered Decryption & Auto-Merge**: Streams each verified part through `AES-256-GCM` decryption in 64 KB buffers directly into the merged file without memory overload, then verifies the whole-file SHA-256 checksum.
+4. **Never Overwrites Existing Files**: Restored files are written into an isolated per-backup directory (`Downloads/SwitchClone/Restored/<BACKUP_ID>/...`) and automatically receive a non-overwriting suffix (`_restored_1`, `_restored_2`, ...) if a file with the same name already exists.
+
+---
+
+## 5. Supported Android Backup & Restore Categories
 
 | Group | Category | Backup Format | Restore Behavior |
 | :--- | :--- | :--- | :--- |
@@ -89,130 +156,104 @@ When restoring a backup from Telegram Cloud:
 
 ---
 
-## 4. Offline Wi-Fi Direct Share & Complete Phone Clone
+## 6. Offline Wi-Fi Direct Share & Complete Phone Clone
 
 - **5-Category File Picker**: Browse and filter installed **Apps**, **Photos**, **Videos**, **Music**, and **Files/Folders** with instant search and batch selection.
 - **Radar Peer Discovery + QR Pairing**: Discover nearby devices over Android `WifiP2pManager` or scan a `SwitchClone` JSON QR code (`CameraX` + `ML Kit Barcode Scanning`) for instant connection.
-- **Multi-Stream Resumable TCP Engine**: Configurable 1–8 parallel socket threads, automatic byte-offset resume (`RESUME <offset>`), real-time speed/ETA telemetry, and end-to-end SHA-256 file integrity checks.
-- **Foreground Transfer Service**: Runs inside a `connectedDevice` / `dataSync` foreground service with partial `WakeLock` and `WifiLock` so large migrations continue reliably when the screen turns off.
+- **Multi-Stream Resumable TCP Engine**: Configurable 1–6 parallel socket threads, automatic byte-offset resume (`RESUME <offset>`), real-time speed/ETA telemetry, and end-to-end SHA-256 file integrity checks.
+- **Foreground Transfer Service**: Runs inside a `dataSync` foreground service with partial `WakeLock` and `WifiLock` so large migrations continue reliably when the screen turns off.
 
 ---
 
-## 5. Root, Shizuku & Non-Root Capabilities
+## 7. Root, Shizuku & Non-Root Capabilities
 
 SwitchClone automatically detects the device's privilege level and adapts cleanly:
 
-- **Standard (Non-Root Mode)**: Works out of the box on every Android 8.0+ (API 26+) device. Backs up all user-installed APKs (including split APKs), Contacts, SMS, Call Logs, Settings snapshots, Wallpaper, Media, and SAF folders; restores APKs via Android's official `PackageInstaller` prompt.
+- **Standard (Non-Root Mode)**: Works out of the box on every Android 7.0+ (API 24+) device. Backs up all user-installed APKs (including split APKs), Contacts, SMS, Call Logs, Settings snapshots, Wallpaper, Media, and SAF folders; restores APKs via Android's official `PackageInstaller` prompt.
 - **Shizuku Mode**: Optional toggle in Phone Clone & Settings to assist multi-APK installation workflows when Shizuku is active on the device.
 - **Root Mode (`su`)**: Automatically detected via `su -c id`. Unlocks private `/data/data/<package>` app data backup/restore with SELinux context preservation (`restorecon -R`) and silent background batch APK installation.
 
 ---
 
-## 6. Modern Material 3 UI, Theme Engine & Security
+## 8. Redesigned Quick Setup & Permissions UI
+
+The **SwitchClone Quick Setup** screen provides a clean, single-scroll permission dashboard without horizontal sliding tabs or empty layout gaps:
+- **Animated Readiness Progress Banner**: Displays live percentage readiness (`0%–100% Ready`), core permission readiness count, and a smooth spring-animated progress bar.
+- **Structured Permission Cards**: Groups permissions into **Essential Transfer & Pairing** (`Core` badge) and **Phone Clone, All Files & Background Mode** with clear icons, plain-English explanations, and interactive status pills (`Granted`, `Allow`, or `Settings`).
+- **Consistent Action Dock**: Features full-width **Allow All Permissions** alongside balanced **Recheck Status** and **Continue** buttons.
+
+---
+
+## 9. Modern Material 3 UI, Theme Engine & Security
 
 - **Dynamic Theme Engine**:
   - **4 Theme Modes**: `Light Mode`, `Dark Mode`, `AMOLED Pure Black (#000000)`, and `System Default`.
-  - **Accent Color Customizer**: Curated presets (`Electric Blue`, `Emerald Mint`, `Royal Violet`, `Sunset Orange`, `Rose Crimson`, `Cyan Teal`) plus custom Hex/Swatch picker and Android 12+ **Material You Dynamic Color**.
-  - **Typography & Density Controls**: Live Font Size scaling (`85%` to `130%`), Rounded vs. Compact card density, and toggleable smooth screen/card animations.
+  - **Accent Color Customizer**: Curated presets (`Azure`, `Indigo`, `Emerald`, `Sunset`, `Crimson`, `Violet`) plus custom Hex/Swatch picker and Android 12+ **Material You Dynamic Color**.
+  - **Typography & Density Controls**: Live Font Size scaling (`85%` to `125%`), Rounded vs. Compact card density, and toggleable smooth animations.
 - **Security & Privacy Controls**:
-  - **App Lock**: Salted SHA-256 4-digit PIN lock + Android `BiometricPrompt` fingerprint/face unlock gate on launch.
-  - **Sensitive Preview Masking**: Optional privacy toggle to hide sensitive content previews in lists.
-- **Searchable Advanced Settings Dashboard**: Instant search across General, Appearance, Transfer & Clone, Telegram Cloud, Security & Privacy, Permissions, and About sections.
+  - **App Lock**: Salted SHA-256 4–8 digit PIN lock + Android `KeyguardManager` biometric/credential unlock gate on launch.
+  - **Sensitive Preview Masking**: Optional privacy toggle to mask backup paths and peer identifiers.
 
 ---
 
-## 7. Android Permissions & Platform Limitations
-
-SwitchClone adheres to least-privilege permission design and explains why each permission is used:
-
-- **Nearby Wi-Fi / Location (`NEARBY_WIFI_DEVICES`, `ACCESS_FINE_LOCATION`)**: Required by Android's `WifiP2pManager` for local peer discovery.
-- **Contacts, SMS, Call Logs (`READ/WRITE_CONTACTS`, `READ_SMS`, `READ/WRITE_CALL_LOG`)**: Used exclusively when the user selects Communication categories in Phone Clone or Backup/Restore.
-- **Storage & Media (`READ_MEDIA_*` / SAF / `MANAGE_EXTERNAL_STORAGE`)**: Used to back up and restore user photos, videos, music, downloads, and documents.
-- **Package Installation (`REQUEST_INSTALL_PACKAGES`)**: Used to launch Android's official `PackageInstaller` when restoring backed-up APKs.
-- **Modify System Settings (`WRITE_SETTINGS`)**: Optional permission required by Android only when writing back adjustable `Settings.System` values (e.g., screen brightness/timeout).
-
-### Honest Android OS Security Boundaries
-- On **non-rooted** Android devices, the OS sandbox prevents third-party apps from reading `/data/data/<package>` of other apps or reading raw WPA/WPA2 passphrases. SwitchClone backs up full APKs + public media/documents on non-root devices, and enables private app data & raw Wi-Fi config backup when Root access is available.
-- On Android 4.4+, direct programmatic restoration into the system `Telephony.Sms` provider requires the app to temporarily hold the Default SMS role; when not held, SwitchClone safely exports the restored SMS archive to `Downloads/SwitchClone/Restored/` for inspection or import.
-
----
-
-## 8. Project Architecture
-
-```text
-SwitchClone/
-├── app/src/main/java/com/example/
-│   ├── MainActivity.kt                  # Edge-to-edge M3 Scaffold, Bottom NavigationBar, AppLock gate & NavHost
-│   ├── backup/
-│   │   ├── BackupCryptoEngine.kt        # AES-256-GCM PBKDF2 streaming encrypt, large-file split, buffered merge & Zip-Slip guard
-│   │   ├── BackupEngine.kt              # Local Root & Non-Root APK, app data, Contacts/SMS/CallLog/Wallpaper backup engine
-│   │   ├── CloudBackupEngine.kt         # Telegram Cloud backup coordinator, capability check, split part captions & Room checkpoints
-│   │   ├── CloudCategoryScanner.kt      # Collectors for System, Communication, Media, Files (SAF) & Applications
-│   │   ├── CloudRestoreManager.kt       # Ordered part downloader, SHA-256 verifier, buffered auto-merge & category restorer
-│   │   ├── TelegramBackupWorker.kt      # WorkManager scheduled daily/weekly encrypted cloud backup worker
-│   │   ├── TelegramCloudClient.kt       # OkHttp client with exponential backoff & HTTP Range resumable downloads
-│   │   └── TelegramCloudModels.kt       # Manifests, part descriptors, chunk presets & progress state models
-│   ├── data/
-│   │   ├── local/
-│   │   │   ├── SettingsRepository.kt    # DataStore persistence for theme, cloud settings, chunk preset & salted PIN hash
-│   │   │   └── TransferHistoryDatabase.kt # Room DB v3 (transfers, cloud runs, per-part checkpoints & SAF folders)
-│   │   └── model/AppModels.kt           # Core domain & UI models
-│   ├── transfer/                        # Wi-Fi Direct manager, multi-stream TCP engine, foreground service & QR helper
-│   └── ui/
-│       ├── MainViewModel.kt             # Centralized MVVM state holder
-│       ├── components/                  # Reusable tactile M3 cards, skeleton shimmer, headers & QR dialogs
-│       ├── screens/                     # Home, Backup & Cloud, Phone Clone, Send Picker, Radar, Receive, History, Settings & AppLock
-│       └── theme/                       # Centralized Theme.kt, Color.kt, Type.kt & LocalAppDesignTokens
-├── telegram-backend/
-│   ├── server.js                        # Zero-dependency Node.js Telegram Bot API relay with streaming upload & Range download
-│   └── README.md                        # Backend deployment guide
-├── LICENSE                              # MIT License
-└── README.md                            # Project documentation
-```
-
----
-
-## 9. Build & Installation Instructions
+## 10. Build & Installation Instructions
 
 ### Prerequisites
-- **JDK 17+**
-- **Android SDK** (`compileSdk = 36`, `minSdk = 26`, `targetSdk = 35`)
+- **JDK 17 or JDK 21**
+- **Android SDK** (`compileSdk = 36`, `minSdk = 24`, `targetSdk = 36`)
 
-### Build Debug APK via Gradle
+### Build Debug & Release APKs Locally
 ```bash
-gradle assembleDebug
+# 1. Create .env from .env.example if not already present
+cp -n .env.example .env
+
+# 2. Build Debug APK
+gradle :app:assembleDebug
+
+# 3. Build Signed Release APK (set keystore env vars or generate my-upload-key.jks)
+export KEYSTORE_PATH="$PWD/my-upload-key.jks"
+export STORE_PASSWORD="switchclone_release_store"
+export KEY_PASSWORD="switchclone_release_key"
+gradle :app:assembleRelease
 ```
-The compiled APK is generated at:
-```text
-app/build/outputs/apk/debug/app-debug.apk
-```
-A pre-built copy is also exported to the repository root as `./SwitchClone.apk`.
+Generated APK outputs:
+- Debug APK: `app/build/outputs/apk/debug/app-debug.apk` (also copied to `./SwitchClone.apk`)
+- Release APK: `app/build/outputs/apk/release/app-release.apk` (also copied to `./SwitchClone-release.apk`)
 
 ### Run Unit Tests
 ```bash
-gradle :app:testDebugUnitTest
+gradle :app:testDebugUnitTest --tests "com.example.BackupCryptoAndThemeTest"
 ```
 
+### Install on an Android Device
+1. Transfer `SwitchClone-release.apk` or `SwitchClone.apk` to your Android phone (Android 7.0 / API 24 or newer), or install via ADB:
+   ```bash
+   adb install -r SwitchClone-release.apk
+   ```
+2. Open **SwitchClone**, complete or review **SwitchClone Quick Setup**, and grant the required permissions.
+
 ---
 
-## 10. Telegram Cloud Relay Server Setup
+## 11. Telegram MTProto Backend Setup
 
-To enable Telegram Cloud Backup & Restore with your own Telegram Bot:
+To connect your personal Telegram account and store encrypted backups in **Saved Messages**:
 
-1. Create a bot via [@BotFather](https://t.me/BotFather) on Telegram and copy your `TELEGRAM_BOT_TOKEN`.
-2. Start the included Node.js relay server:
+1. Obtain your `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from [https://my.telegram.org/apps](https://my.telegram.org/apps).
+2. Start the included Node.js MTProto backend:
    ```bash
    cd telegram-backend
-   export TELEGRAM_BOT_TOKEN="YOUR_BOTFATHER_TOKEN"
+   npm install
+   export TELEGRAM_API_ID="YOUR_API_ID"
+   export TELEGRAM_API_HASH="YOUR_API_HASH"
    export SESSION_SECRET="your-random-32-byte-secret"
    export PORT=8787
-   node server.js
+   npm start
    ```
-3. In the SwitchClone app, open **Backup & Cloud → Connect**, enter your relay server URL (e.g., `http://10.0.2.2:8787` on emulator or your LAN/HTTPS server URL on physical devices), and tap **Open Telegram Bot** to complete one-tap linking.
+3. In the SwitchClone app, open **Backup & Cloud → Connect**, enter your backend URL (e.g., `http://10.0.2.2:8787` on emulator or your LAN/HTTPS server URL on physical devices) and your Telegram phone number (`+1234567890`), verify the OTP sent to your Telegram app, and enter your 2FA Cloud Password if enabled.
 
 ---
 
-## 11. Developer & Open-Source License
+## 12. Developer & Open-Source License
 
 - **Application Name**: SwitchClone
 - **Developer / Creator**: **AAKIF** ([@princemdaakif on Instagram](https://www.instagram.com/princemdaakif/))

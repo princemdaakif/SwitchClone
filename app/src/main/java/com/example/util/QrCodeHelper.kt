@@ -25,7 +25,7 @@ object QrCodeHelper {
     fun decodePayload(raw: String): PairingPayload? {
         return runCatching {
             val parsed = json.decodeFromString<PairingPayload>(raw.trim())
-            if ((parsed.app == "SwitchClone" || parsed.app == "SwiftClone") && parsed.hostIp.isNotBlank()) parsed else null
+            if (parsed.app == "SwitchClone" && parsed.hostIp.isNotBlank()) parsed else null
         }.getOrNull()
     }
 

@@ -21,7 +21,7 @@ val JetBrainsMonoFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Bold)
 )
 
-val SwiftCloneTypography = Typography(
+val SwitchCloneTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = PlusJakartaSansFamily,
         fontWeight = FontWeight.Bold,

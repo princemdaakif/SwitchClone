@@ -107,8 +107,8 @@ class TelegramBackupWorker(
     }
 
     companion object {
-        private const val WORK_NAME = "swiftclone_telegram_periodic_backup"
-        private const val CHANNEL_ID = "swiftclone_cloud_backup"
+        private const val WORK_NAME = "switchclone_telegram_periodic_backup"
+        private const val CHANNEL_ID = "switchclone_cloud_backup"
         private const val NOTIF_ID = 4409
 
         fun schedule(context: Context, mode: BackupScheduleMode, wifiOnly: Boolean) {

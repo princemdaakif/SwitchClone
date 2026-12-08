@@ -64,7 +64,7 @@ object TransferCoordinator {
 class TransferForegroundService : Service() {
 
     companion object {
-        private const val CHANNEL_ID = "swiftclone_lockscreen_transfer"
+        private const val CHANNEL_ID = "switchclone_lockscreen_transfer"
         private const val NOTIFICATION_ID = 4092
         private const val ACTION_START = "com.example.action.START_TRANSFER_SERVICE"
         private const val ACTION_STOP = "com.example.action.STOP_TRANSFER_SERVICE"

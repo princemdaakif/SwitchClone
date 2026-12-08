@@ -1,0 +1,162 @@
+name: Build & Publish SwitchClone Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag to publish (e.g. v2.0.0)'
+        required: false
+        default: 'v2.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Signed SwitchClone APK & Attach to Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout SwitchClone Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Release & Debug Keystores
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -e
+          # Ensure debug.keystore exists for debug builds
+          if [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          # Prepare my-upload-key.jks for release signingConfig (alias: upload)
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            STORE_PW="${RELEASE_STORE_PASSWORD:-switchclone_release_key}"
+            KEY_PW="${RELEASE_KEY_PASSWORD:-$STORE_PW}"
+          else
+            STORE_PW="switchclone_release_key"
+            KEY_PW="switchclone_release_key"
+            keytool -genkeypair -v \
+              -storetype PKCS12 \
+              -keystore my-upload-key.jks \
+              -storepass "$STORE_PW" \
+              -alias upload \
+              -keypass "$KEY_PW" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=AAKIF,OU=SwitchClone,O=SwitchClone,C=IN"
+          fi
+
+          echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=${STORE_PW}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${KEY_PW}" >> "$GITHUB_ENV"
+
+      - name: Ensure .env exists from .env.example
+        run: |
+          if [ ! -f ".env" ] && [ -f ".env.example" ]; then
+            cp .env.example .env
+          fi
+
+      - name: Run Unit Tests (Encryption, Multipart Splitting & Saved Messages Metadata)
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --tests "com.example.BackupCryptoAndThemeTest"
+
+      - name: Assemble Release & Debug APKs
+        run: |
+          ./gradlew :app:assembleRelease :app:assembleDebug --no-daemon
+
+      - name: Package Release Assets & SHA-256 Checksums
+        id: package_assets
+        run: |
+          set -e
+          mkdir -p release-assets
+          RAW_TAG="${GITHUB_REF_NAME}"
+          if [[ "$RAW_TAG" != v* ]]; then
+            RAW_TAG="${{ github.event.inputs.release_tag || 'v2.0.0' }}"
+          fi
+          echo "tag_name=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+
+          RELEASE_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          DEBUG_APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+
+          if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
+            echo "ERROR: Release APK was not generated!"
+            exit 1
+          fi
+
+          cp "$RELEASE_APK" "release-assets/SwitchClone-${RAW_TAG}.apk"
+          cp "$RELEASE_APK" "release-assets/SwitchClone-latest.apk"
+          if [ -n "$DEBUG_APK" ] && [ -f "$DEBUG_APK" ]; then
+            cp "$DEBUG_APK" "release-assets/SwitchClone-${RAW_TAG}-debug.apk"
+          fi
+
+          cd release-assets
+          sha256sum *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload APK Artifacts to GitHub Actions Run
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwitchClone-${{ steps.package_assets.outputs.tag_name }}-apk
+          path: |
+            release-assets/*.apk
+            release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish APK to GitHub Releases on Version Tag or Manual Dispatch
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.package_assets.outputs.tag_name }}
+          name: "SwitchClone ${{ steps.package_assets.outputs.tag_name }} — Developed by AAKIF"
+          generate_release_notes: true
+          body: |
+            ## SwitchClone ${{ steps.package_assets.outputs.tag_name }}
+            **Developed by AAKIF** (`@princemdaakif`)
+
+            ### Highlights
+            - **Redesigned Quick Setup & Permissions UI**: Clean permission cards, live readiness progress indicator, status badges, and responsive action dock without sliding tabs.
+            - **Official Telegram MTProto User Login & Saved Messages Backup Library**: Connect your personal Telegram account via Phone Number, OTP, and 2FA; store encrypted multipart backups directly in personal **Saved Messages** across 10 structured categories (`📦 SwitchClone Backups` through `⚙️ System Settings`).
+            - **Automatic Large-File Splitting & Smart Auto-Merge**: Splits large archives into numbered `.part001`, `.part002`, ... chunks under Telegram upload limits and verifies/merges them automatically on restore.
+            - **High-Speed Offline File Transfer & Complete Phone Clone**: Multi-stream TCP over Wi-Fi Direct with QR pairing, foreground screen-off lock reliability, and Root / Shizuku / Non-Root support.
+
+            ### Installation
+            1. Download **`SwitchClone-${{ steps.package_assets.outputs.tag_name }}.apk`** (or **`SwitchClone-latest.apk`**) below.
+            2. Verify the SHA-256 digest against `SHA256SUMS.txt` if desired.
+            3. Open the APK on your Android device (Android 7.0+ / API 24+) and allow installation.
+          files: |
+            release-assets/SwitchClone-${{ steps.package_assets.outputs.tag_name }}.apk
+            release-assets/SwitchClone-latest.apk
+            release-assets/SwitchClone-${{ steps.package_assets.outputs.tag_name }}-debug.apk
+            release-assets/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

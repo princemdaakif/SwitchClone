@@ -1,64 +1,68 @@
-# SwitchClone Telegram Cloud Relay Backend
+# SwitchClone Official Telegram MTProto Cloud Relay Backend
 
 **SwitchClone | Developed by AAKIF** (`@princemdaakif`)
 
-Self-hostable zero-dependency Node.js 18+ backend service that securely bridges **SwitchClone** Android clients to a private Telegram Bot conversation without ever embedding the Telegram `TELEGRAM_BOT_TOKEN` inside the Android APK.
+Self-hostable Node.js 18+ backend service that connects **SwitchClone** Android clients directly to the user's personal **Telegram Saved Messages (`me` / `InputPeerSelf`)** using official **Telegram MTProto user authentication** (Phone Number → OTP Code → 2FA Cloud Password if enabled).
 
-## Key Capabilities
+---
 
-1. **Token Isolation & Short-Lived Deep-Link Pairing**:
-   - Generates a random 128-bit hex token valid for 10 minutes (`/api/telegram/link/start`).
-   - Polls or receives Telegram `/start <token>` updates to verify the user's private `chat_id`.
-   - Issues an HMAC-SHA256 signed session bearer token bound to `(chatId, deviceId)`.
+## Security & Architecture Highlights
 
-2. **Server Capability Discovery (`/api/telegram/capabilities`)**:
-   - Reports whether the backend is connected to standard hosted `https://api.telegram.org` (`50 MB` upload / `20 MB` download limit) or a self-hosted **Telegram Local Bot API Server** (`2000 MB` upload/download limit).
-   - Enables the SwitchClone Android client to automatically clamp split part sizes so no chunk ever exceeds the active Bot API threshold.
+1. **Official Telegram MTProto User Authentication (`GramJS`)**:
+   - Step 1 (`/api/telegram/auth/send-code`): Initiates `auth.SendCode` with the user's phone number and official Telegram API credentials (`TELEGRAM_API_ID` & `TELEGRAM_API_HASH`).
+   - Step 2 (`/api/telegram/auth/verify-code`): Completes `auth.SignIn` using the one-time login code (OTP). If two-factor authentication (`SESSION_PASSWORD_NEEDED`) is enabled on the account, transitions securely to the 2FA SRP stage.
+   - Step 3 (`/api/telegram/auth/verify-2fa`): Verifies the user's Telegram 2FA Cloud Password via SRP (`account.GetPassword` + `computeCheck`).
+   - **Zero Credential Retention**: OTP codes and 2FA passwords are used strictly in-memory for the single MTProto handshake request and are **never logged, cached, or written to disk**.
 
-3. **Zero-Knowledge Encrypted Part Storage & Streaming I/O**:
-   - The Android client encrypts all backup archives and large files locally using **AES-256-GCM** (`PBKDF2WithHmacSHA256`, 120,000 iterations) before upload.
-   - `/api/telegram/upload` streams multipart chunks (`Complete_Backup.zip.part001`, `.part002`, ...) directly to Telegram `sendDocument` with structured identification captions (`BACKUP_ID`, `FILE_NAME`, `FILE_ID`, `PART`, `TYPE`, `STATUS`, `CHECKSUM`).
-   - `/api/telegram/download` supports HTTP `Range: bytes=<offset>-` (`206 Partial Content`) so interrupted part downloads resume cleanly.
+2. **Encrypted Session Management**:
+   - The MTProto `StringSession` is encrypted at rest on the backend using **AES-256-GCM** with a key derived from `SESSION_SECRET` via `crypto.scryptSync`.
+   - Client bearer tokens (`sessionToken`) are never stored in plaintext on the server—only their **SHA-256** digest (`sessionTokenHash`) is stored for constant-time lookup.
+   - On Android, SwitchClone seals the bearer token inside hardware-backed **`AndroidKeyStore` (`AES/GCM/NoPadding`, 256-bit key)** before persisting to Jetpack DataStore.
+
+3. **Direct Personal Saved Messages (`me`) Storage & 10-Category Library**:
+   - Every encrypted backup chunk (`Complete_Backup.zip.part001`, `.part002`, ...) and encrypted manifest (`.manifest.enc`) is uploaded directly to the user's own **Saved Messages (`me`)**.
+   - **Important Architectural Note**: Telegram Saved Messages is a single chat stream, not a native folder filesystem. SwitchClone simulates a structured 10-category folder library inside Saved Messages using standardized searchable captions, category tags, and encrypted manifests.
+   - `/api/telegram/saved-messages/search` searches Saved Messages by `BACKUP_ID` and/or `CATEGORY` and parses the 9 required metadata fields (`BACKUP_ID`, `CATEGORY`, `ORIGINAL_FILENAME`, `PART_NUMBER`, `TOTAL_PARTS`, `FILE_SIZE`, `BACKUP_DATE`, `SHA256_CHECKSUM`, `DEVICE_ID`) to verify part order (`1..TOTAL_PARTS`) before restore.
+
+---
 
 ## Requirements
 
-- **Node.js 18+** (uses built-in `http`, `crypto`, `fs`, `fetch`, `FormData`, and Web Streams — zero external npm dependencies required).
-- A Telegram Bot Token created via [@BotFather](https://t.me/BotFather).
+- **Node.js 18+**
+- Official Telegram API credentials (`TELEGRAM_API_ID` and `TELEGRAM_API_HASH`) from [https://my.telegram.org/apps](https://my.telegram.org/apps).
 
 ## Quick Start
 
 ```bash
 cd telegram-backend
-export TELEGRAM_BOT_TOKEN="123456789:AAH_your_botfather_token_here"
-export SESSION_SECRET="replace-with-a-random-32-byte-secret"
+npm install
+export TELEGRAM_API_ID="YOUR_API_ID_FROM_MY_TELEGRAM_ORG"
+export TELEGRAM_API_HASH="YOUR_API_HASH_FROM_MY_TELEGRAM_ORG"
+export SESSION_SECRET="replace-with-a-strong-random-32-byte-secret"
 export PORT=8787
-node server.js
+npm start
 ```
 
-### Optional: Self-Hosted Local Bot API Server (Up to 2000 MB Parts)
+> You can also supply your `apiId` and `apiHash` directly in the SwitchClone Android app's **Connect Telegram Account (MTProto)** dialog if you do not pre-configure them as environment variables on the server.
 
-If you run your own [telegram-bot-api](https://github.com/tdlib/telegram-bot-api) instance:
-
-```bash
-export TELEGRAM_API_BASE="http://127.0.0.1:8081"
-export MAX_UPLOAD_BYTES=2097152000
-export MAX_DOWNLOAD_BYTES=2097152000
-node server.js
-```
+---
 
 ## REST Endpoints
 
 | Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/telegram/health` | Health check and bot username status |
-| `GET` | `/api/telegram/capabilities` | Active upload/download byte limits and recommended chunk size |
-| `POST` | `/api/telegram/link/start` | Starts a 10-minute `/start <token>` deep-link session |
-| `GET` | `/api/telegram/link/status` | Polls pairing completion and returns signed `sessionToken` |
-| `POST` | `/api/telegram/unlink` | Revokes session and removes server-indexed backup records |
-| `POST` | `/api/telegram/upload` | Streams an encrypted backup part or manifest to the user's Telegram chat |
-| `GET` | `/api/telegram/backups` | Lists indexed multi-part backups for the authenticated Telegram chat |
-| `GET` | `/api/telegram/download` | Streams a Telegram `file_id` back to the client (supports HTTP `Range`) |
-| `POST` | `/api/telegram/delete` | Deletes backup messages from Telegram chat and removes index metadata |
+| `GET` | `/api/telegram/health` | Health check, MTProto engine status, and target peer (`Saved Messages (me)`) |
+| `GET` | `/api/telegram/capabilities` | Active MTProto upload/download byte limits (up to `2000 MB`) and recommended chunk size |
+| `POST` | `/api/telegram/auth/send-code` | Sends official Telegram login OTP via `auth.SendCode` |
+| `POST` | `/api/telegram/auth/verify-code` | Verifies OTP via `auth.SignIn`; returns `AUTHENTICATED` or `AWAITING_2FA_PASSWORD` |
+| `POST` | `/api/telegram/auth/verify-2fa` | Completes SRP 2FA verification when Cloud Password is enabled |
+| `GET` | `/api/telegram/auth/session` | Validates active bearer token and checks live MTProto authorization |
+| `POST` | `/api/telegram/auth/logout` | Invokes MTProto `auth.LogOut` and revokes the encrypted server session |
+| `POST` | `/api/telegram/upload` | Uploads an encrypted backup part or manifest directly to **Saved Messages (`me`)** |
+| `GET` | `/api/telegram/backups` | Lists indexed multi-part backups and reconciles with Saved Messages captions |
+| `GET` | `/api/telegram/saved-messages/search` | Searches Saved Messages by `backupId` or `category` and returns ordered part metadata |
+| `GET` | `/api/telegram/download` | Streams a Saved Messages document by message ID / file reference (supports HTTP `Range`) |
+| `POST` | `/api/telegram/delete` | Deletes all message parts for a `backupId` from Saved Messages |
 
 ---
 **SwitchClone | Developed by AAKIF**

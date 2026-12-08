@@ -24,7 +24,8 @@ import com.example.backup.RestoreReportSummary
 import com.example.backup.TelegramBackupWorker
 import com.example.backup.TelegramChunkPreset
 import com.example.backup.TelegramCloudClient
-import com.example.backup.TelegramLinkStartResponse
+import com.example.backup.TelegramMtprotoAuthStage
+import com.example.backup.TelegramMtprotoAuthUiState
 import com.example.backup.TelegramRemoteBackupSummary
 import com.example.data.clone.CloneDataHelpers
 import com.example.data.device.DeviceDataScanner
@@ -237,8 +238,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _cloudProgress = MutableStateFlow(CloudBackupProgressState())
     val cloudProgress: StateFlow<CloudBackupProgressState> = _cloudProgress.asStateFlow()
 
-    private val _telegramLinkSession = MutableStateFlow<TelegramLinkStartResponse?>(null)
-    val telegramLinkSession: StateFlow<TelegramLinkStartResponse?> = _telegramLinkSession.asStateFlow()
+    private val _telegramAuthUiState = MutableStateFlow(TelegramMtprotoAuthUiState())
+    val telegramAuthUiState: StateFlow<TelegramMtprotoAuthUiState> = _telegramAuthUiState.asStateFlow()
 
     private val _remoteBackups = MutableStateFlow<List<TelegramRemoteBackupSummary>>(emptyList())
     val remoteBackups: StateFlow<List<TelegramRemoteBackupSummary>> = _remoteBackups.asStateFlow()
@@ -885,48 +886,175 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Telegram Cloud Backup & Restore Actions
-    fun startTelegramLinking(backendUrlInput: String) {
+    // Official Telegram MTProto User Authentication (Phone -> OTP -> 2FA) & Saved Messages Actions
+    fun sendTelegramLoginCode(
+        backendUrlInput: String,
+        phoneNumber: String,
+        apiIdInput: String = "",
+        apiHashInput: String = ""
+    ) {
         viewModelScope.launch {
             val urlRes = telegramClient.validateBackendUrl(backendUrlInput)
             val validUrl = urlRes.getOrElse {
-                _uiNotice.value = it.message ?: "Invalid HTTPS backend URL"
+                _telegramAuthUiState.update { state ->
+                    state.copy(errorMessage = it.message ?: "Invalid HTTPS backend URL")
+                }
                 return@launch
             }
             settingsRepo.setTelegramBackendUrl(validUrl)
-            val linkRes = telegramClient.startBotLinking(validUrl, settings.value.deviceName)
-            linkRes.onSuccess { session ->
-                _telegramLinkSession.value = session
-                telegramPollJob?.cancel()
-                telegramPollJob = viewModelScope.launch {
-                    val deadline = System.currentTimeMillis() + (session.expiresInSec * 1000L)
-                    while (System.currentTimeMillis() < deadline && _telegramLinkSession.value != null) {
-                        delay(2500)
-                        val status = telegramClient.pollLinkStatus(validUrl, session.linkCode).getOrNull()
-                        if (status?.linked == true && status.sessionToken.isNotBlank()) {
-                            settingsRepo.saveTelegramConnection(
-                                backendUrl = validUrl,
-                                linked = true,
-                                sessionToken = status.sessionToken,
-                                chatLabel = status.chatLabel,
-                                botUsername = status.botUsername.ifBlank { session.botUsername }
-                            )
-                            _telegramLinkSession.value = null
-                            _uiNotice.value = "Telegram linked: ${status.chatLabel}"
-                            refreshRemoteBackups()
-                            break
-                        }
-                    }
-                }
-            }.onFailure {
-                _uiNotice.value = it.message ?: "Could not reach Telegram relay server"
+            _telegramAuthUiState.value = TelegramMtprotoAuthUiState(
+                stage = TelegramMtprotoAuthStage.SENDING_CODE,
+                backendUrl = validUrl
+            )
+            val parsedApiId = apiIdInput.trim().toIntOrNull() ?: 0
+            val sendRes = telegramClient.sendPhoneLoginCode(
+                backendBaseUrl = validUrl,
+                phoneNumber = phoneNumber,
+                deviceName = settings.value.deviceName,
+                apiId = parsedApiId,
+                apiHash = apiHashInput.trim()
+            )
+            sendRes.onSuccess { resp ->
+                _telegramAuthUiState.value = TelegramMtprotoAuthUiState(
+                    stage = TelegramMtprotoAuthStage.OTP_ENTRY,
+                    backendUrl = validUrl,
+                    authAttemptId = resp.authAttemptId,
+                    phoneMasked = resp.phoneMasked,
+                    codeDeliveryType = resp.codeDeliveryType,
+                    errorMessage = null
+                )
+            }.onFailure { err ->
+                _telegramAuthUiState.value = TelegramMtprotoAuthUiState(
+                    stage = TelegramMtprotoAuthStage.PHONE_ENTRY,
+                    backendUrl = validUrl,
+                    errorMessage = err.message ?: "Could not send Telegram OTP code"
+                )
             }
         }
     }
 
-    fun cancelTelegramLinking() {
+    /**
+     * Verifies the numeric OTP login code via MTProto auth.SignIn.
+     * Converts [otpInput] to a CharArray that is immediately wiped after transmission;
+     * the OTP code is NEVER stored on disk or in state.
+     */
+    fun verifyTelegramLoginOtp(otpInput: String) {
+        val currentAuth = _telegramAuthUiState.value
+        val validUrl = currentAuth.backendUrl.ifBlank { settings.value.telegramBackendUrl }
+        val otpChars = otpInput.trim().toCharArray()
+        if (otpChars.size < 4) {
+            otpChars.fill('\u0000')
+            _telegramAuthUiState.update { it.copy(errorMessage = "Enter the login code sent to your Telegram account") }
+            return
+        }
+
+        viewModelScope.launch {
+            _telegramAuthUiState.update {
+                it.copy(stage = TelegramMtprotoAuthStage.VERIFYING_OTP, errorMessage = null)
+            }
+            val verifyRes = telegramClient.verifyPhoneLoginOtp(
+                backendBaseUrl = validUrl,
+                authAttemptId = currentAuth.authAttemptId,
+                otpCode = otpChars
+            )
+            verifyRes.onSuccess { resp ->
+                if (resp.requires2fa) {
+                    _telegramAuthUiState.update {
+                        it.copy(
+                            stage = TelegramMtprotoAuthStage.PASSWORD_2FA_ENTRY,
+                            authAttemptId = resp.authAttemptId.ifBlank { currentAuth.authAttemptId },
+                            passwordHint = resp.passwordHint,
+                            errorMessage = null
+                        )
+                    }
+                } else if (resp.authenticated && resp.sessionToken.isNotBlank()) {
+                    settingsRepo.saveTelegramConnection(
+                        backendUrl = validUrl,
+                        linked = true,
+                        sessionToken = resp.sessionToken,
+                        chatLabel = resp.accountLabel.ifBlank { "Saved Messages (${resp.phoneMasked})" },
+                        botUsername = resp.username,
+                        phoneMasked = resp.phoneMasked,
+                        storagePeer = "Saved Messages"
+                    )
+                    _telegramAuthUiState.value = TelegramMtprotoAuthUiState(
+                        stage = TelegramMtprotoAuthStage.AUTHENTICATED,
+                        backendUrl = validUrl,
+                        phoneMasked = resp.phoneMasked
+                    )
+                    _uiNotice.value = "Connected to Telegram Saved Messages (${resp.accountLabel})"
+                    refreshRemoteBackups()
+                }
+            }.onFailure { err ->
+                _telegramAuthUiState.update {
+                    it.copy(
+                        stage = TelegramMtprotoAuthStage.OTP_ENTRY,
+                        errorMessage = err.message ?: "Invalid or expired OTP code"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Verifies the user's Telegram 2FA Cloud Password via MTProto SRP auth.CheckPassword.
+     * Converts [passwordInput] to a CharArray that is immediately wiped after transmission;
+     * the 2FA password is NEVER stored on disk or in state.
+     */
+    fun verifyTelegramTwoFactorPassword(passwordInput: String) {
+        val currentAuth = _telegramAuthUiState.value
+        val validUrl = currentAuth.backendUrl.ifBlank { settings.value.telegramBackendUrl }
+        val pwChars = passwordInput.toCharArray()
+        if (pwChars.isEmpty()) {
+            _telegramAuthUiState.update { it.copy(errorMessage = "Enter your Telegram 2FA Cloud Password") }
+            return
+        }
+
+        viewModelScope.launch {
+            _telegramAuthUiState.update {
+                it.copy(stage = TelegramMtprotoAuthStage.VERIFYING_2FA, errorMessage = null)
+            }
+            val verifyRes = telegramClient.verifyTwoFactorPassword(
+                backendBaseUrl = validUrl,
+                authAttemptId = currentAuth.authAttemptId,
+                password2fa = pwChars
+            )
+            verifyRes.onSuccess { resp ->
+                if (resp.authenticated && resp.sessionToken.isNotBlank()) {
+                    settingsRepo.saveTelegramConnection(
+                        backendUrl = validUrl,
+                        linked = true,
+                        sessionToken = resp.sessionToken,
+                        chatLabel = resp.accountLabel.ifBlank { "Saved Messages (${resp.phoneMasked})" },
+                        botUsername = resp.username,
+                        phoneMasked = resp.phoneMasked,
+                        storagePeer = "Saved Messages"
+                    )
+                    _telegramAuthUiState.value = TelegramMtprotoAuthUiState(
+                        stage = TelegramMtprotoAuthStage.AUTHENTICATED,
+                        backendUrl = validUrl,
+                        phoneMasked = resp.phoneMasked
+                    )
+                    _uiNotice.value = "Connected to Telegram Saved Messages (${resp.accountLabel})"
+                    refreshRemoteBackups()
+                }
+            }.onFailure { err ->
+                _telegramAuthUiState.update {
+                    it.copy(
+                        stage = TelegramMtprotoAuthStage.PASSWORD_2FA_ENTRY,
+                        errorMessage = err.message ?: "2FA password verification failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun resetTelegramAuthFlow() {
         telegramPollJob?.cancel()
-        _telegramLinkSession.value = null
+        _telegramAuthUiState.value = TelegramMtprotoAuthUiState(
+            stage = TelegramMtprotoAuthStage.PHONE_ENTRY,
+            backendUrl = settings.value.telegramBackendUrl
+        )
     }
 
     fun unlinkTelegramAccount() {
@@ -936,9 +1064,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 telegramClient.unlinkAccount(s.telegramBackendUrl, s.telegramSessionToken)
             }
             settingsRepo.clearTelegramConnection()
+            _telegramAuthUiState.value = TelegramMtprotoAuthUiState(stage = TelegramMtprotoAuthStage.PHONE_ENTRY)
             _remoteBackups.value = emptyList()
             _unlockedManifestForRestore.value = null
-            _uiNotice.value = "Telegram account disconnected"
+            _uiNotice.value = "Logged out of Telegram Saved Messages & wiped KeyStore session"
         }
     }
 

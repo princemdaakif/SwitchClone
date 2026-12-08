@@ -356,8 +356,7 @@ object CloudCategoryScanner {
         dir.walkTopDown().maxDepth(3).forEach { file ->
             if (added >= limit) return
             if (file.isFile && file.canRead() && file.length() > 0 &&
-                !file.absolutePath.contains("SwitchClone/Backups") &&
-                !file.absolutePath.contains("SwiftClone/Backups")
+                !file.absolutePath.contains("SwitchClone/Backups")
             ) {
                 val rel = file.relativeTo(dir).path.replace('\\', '/')
                 val key = "${category.id}:${file.absolutePath}"

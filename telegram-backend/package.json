@@ -1,0 +1,15 @@
+{
+  "name": "switchclone-telegram-mtproto-backend",
+  "version": "2.0.0",
+  "description": "SwitchClone Official Telegram MTProto User Auth & Saved Messages Cloud Backup Backend | Developed by AAKIF",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "author": "AAKIF (@princemdaakif)",
+  "license": "MIT",
+  "dependencies": {
+    "telegram": "^2.26.22"
+  }
+}

@@ -42,9 +42,9 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,8 +80,9 @@ import com.example.backup.CloudBackupProgressState
 import com.example.backup.ExtrasBackupSummary
 import com.example.backup.PersonalBackupSummary
 import com.example.backup.RestoreReportSummary
+import com.example.backup.SavedMessagesLibraryCategory
 import com.example.backup.TelegramChunkPreset
-import com.example.backup.TelegramLinkStartResponse
+import com.example.backup.TelegramMtprotoAuthUiState
 import com.example.backup.TelegramRemoteBackupSummary
 import com.example.data.local.AppSettings
 import com.example.data.local.CloudBackupRunEntity
@@ -97,8 +98,8 @@ import com.example.ui.theme.MintSuccess
 import com.example.util.Formatters
 
 private enum class BackupCenterTab(val title: String) {
-    CLOUD_BACKUP("Telegram Cloud"),
-    CLOUD_RESTORE("Restore & History"),
+    CLOUD_BACKUP("Saved Messages Backup"),
+    CLOUD_RESTORE("Saved Messages Library"),
     LOCAL_APPS("Local Apps"),
     LOCAL_DEVICE("Local Device")
 }
@@ -121,7 +122,7 @@ fun BackupScreen(
     safFolders: List<SafFolderEntity>,
     pickedFilesCount: Int,
     cloudProgress: CloudBackupProgressState,
-    telegramLinkSession: TelegramLinkStartResponse?,
+    telegramAuthState: TelegramMtprotoAuthUiState,
     remoteBackups: List<TelegramRemoteBackupSummary>,
     cloudBackupRuns: List<CloudBackupRunEntity>,
     cloudRestoreRuns: List<CloudRestoreRunEntity>,
@@ -145,8 +146,10 @@ fun BackupScreen(
     onRestoreWallpaper: () -> Unit,
     onBackupWifi: () -> Unit,
     onSendBackupsToPhone: () -> Unit,
-    onStartTelegramLinking: (String) -> Unit,
-    onCancelTelegramLinking: () -> Unit,
+    onSendTelegramCode: (backendUrl: String, phoneNumber: String, apiId: String, apiHash: String) -> Unit,
+    onVerifyTelegramOtp: (otpCode: String) -> Unit,
+    onVerifyTelegram2fa: (password2fa: String) -> Unit,
+    onResetTelegramAuth: () -> Unit,
     onUnlinkTelegram: () -> Unit,
     onToggleCloudCategory: (CloudBackupCategory) -> Unit,
     onSelectAllCloudCategories: () -> Unit,
@@ -203,9 +206,11 @@ fun BackupScreen(
     if (showTelegramConnectDialog) {
         TelegramConnectDialog(
             initialBackendUrl = settings.telegramBackendUrl,
-            activeLinkSession = telegramLinkSession,
-            onStartLinking = onStartTelegramLinking,
-            onCancelLinking = onCancelTelegramLinking,
+            authState = telegramAuthState,
+            onSendCode = onSendTelegramCode,
+            onVerifyOtp = onVerifyTelegramOtp,
+            onVerify2fa = onVerifyTelegram2fa,
+            onResetFlow = onResetTelegramAuth,
             onDismiss = { showTelegramConnectDialog = false }
         )
     }
@@ -213,8 +218,8 @@ fun BackupScreen(
     if (showBackupPasswordPrompt) {
         val isRawFile = pendingRawLargeFileUri != null
         BackupPasswordPromptDialog(
-            title = if (isRawFile) "Split, Encrypt & Upload Large File" else "Encrypt & Upload to Telegram",
-            subtitle = "Files exceeding the chunk limit are automatically split into numbered parts (.part001, .part002...) and encrypted with AES-256-GCM.",
+            title = if (isRawFile) "Split, Encrypt & Upload to Saved Messages" else "Encrypt & Upload to Saved Messages",
+            subtitle = "Files exceeding the chunk limit are automatically split into numbered parts (.part001, .part002...), tagged with BACKUP_ID & category metadata, and encrypted with AES-256-GCM before uploading to your personal Saved Messages.",
             showScheduleStoreOption = !isRawFile,
             confirmLabel = if (isRawFile) "Split & Upload" else "Encrypt & Upload",
             onConfirm = { pw, storeForSchedule ->
@@ -232,10 +237,10 @@ fun BackupScreen(
 
     pendingDecryptSummary?.let { (remote, restoreAllImmediately) ->
         BackupPasswordPromptDialog(
-            title = if (restoreAllImmediately) "One-Tap Complete Restore" else "Decrypt Cloud Manifest",
-            subtitle = "Enter the encryption password for ${remote.backupId} (${remote.originalFileName.ifBlank { remote.deviceName }} • ${remote.parts.size} parts).",
+            title = if (restoreAllImmediately) "Search, Verify, Merge & Restore" else "Decrypt Saved Messages Manifest",
+            subtitle = "Enter the encryption password for ${remote.backupId} (${remote.originalFileName.ifBlank { remote.deviceName }} • ${remote.parts.size} parts in Saved Messages).",
             showScheduleStoreOption = false,
-            confirmLabel = if (restoreAllImmediately) "Download, Merge & Restore" else "Unlock Backup",
+            confirmLabel = if (restoreAllImmediately) "Search, Merge & Restore" else "Unlock Backup",
             onConfirm = { pw, _ ->
                 lastEnteredRestorePassword = pw
                 pendingDecryptSummary = null
@@ -249,6 +254,9 @@ fun BackupScreen(
         BackupPartsInspectorDialog(
             backupId = remote.backupId,
             originalFileName = remote.originalFileName,
+            libraryCategoryId = remote.libraryCategoryId,
+            deviceId = remote.deviceId,
+            backupDateUtc = remote.backupDateUtc,
             backupMode = remote.backupMode,
             totalBytes = remote.totalEncryptedBytes,
             plainSha256 = remote.plainArchiveSha256,
@@ -548,26 +556,26 @@ private fun TelegramCloudBackupTab(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (settings.telegramLinked) "Linked: ${settings.telegramChatLabel}"
-                            else "Connect Telegram Bot",
+                            text = if (settings.telegramLinked) "Saved Messages: ${settings.telegramChatLabel}"
+                            else "Sign In to Telegram (MTProto)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = if (settings.telegramLinked)
-                                "Bot @${settings.telegramBotUsername} • Auto-split & AES-256 encrypted"
-                            else "Link a private Telegram bot chat for split cloud backup storage",
+                                "Target: Personal Saved Messages • KeyStore Session • AES-256-GCM"
+                            else "Official Phone + OTP + 2FA login • Direct upload to your Saved Messages",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (settings.telegramLinked) {
                         IconButton(onClick = onUnlinkTelegram) {
-                            Icon(Icons.Rounded.LinkOff, contentDescription = "Disconnect Telegram")
+                            Icon(Icons.Rounded.LinkOff, contentDescription = "Log out of Telegram")
                         }
                     } else {
                         TactileActionButton(
-                            text = "Connect",
+                            text = "Sign In",
                             onClick = onConnectTelegram,
                             modifier = Modifier.testTag("connect_telegram_button")
                         )
@@ -781,12 +789,49 @@ private fun TelegramCloudRestoreAndHistoryTab(
     onSelectiveRestore: (TelegramRemoteBackupSummary) -> Unit,
     onDeleteCloudBackup: (TelegramRemoteBackupSummary) -> Unit
 ) {
+    var activeLibraryCategory by remember {
+        mutableStateOf(SavedMessagesLibraryCategory.SWITCHCLONE_BACKUPS)
+    }
+    var searchBackupQuery by remember { mutableStateOf("") }
+
     val totalCloudBytes = remember(remoteBackups, backupRuns) {
         remoteBackups.sumOf { it.totalEncryptedBytes }.takeIf { it > 0 }
             ?: backupRuns.filter { it.status == "COMPLETED" }.sumOf { it.encryptedSizeBytes }
     }
     val totalDedupSaved = remember(backupRuns) {
         backupRuns.sumOf { it.deduplicatedCount }
+    }
+
+    // Compute per-category statistics across all 10 official Saved Messages library categories
+    val categoryStatsMap = remember(remoteBackups) {
+        SavedMessagesLibraryCategory.entries.associateWith { libCat ->
+            val matching = if (libCat == SavedMessagesLibraryCategory.SWITCHCLONE_BACKUPS) {
+                remoteBackups
+            } else {
+                remoteBackups.filter { b ->
+                    b.libraryCategoryId == libCat.id || libCat.id in b.libraryCategories
+                }
+            }
+            val totalFiles = matching.sumOf { it.itemCount.coerceAtLeast(1) }
+            val totalSize = matching.sumOf { it.totalEncryptedBytes }
+            val latestDate = matching.maxOfOrNull { it.createdAtMillis } ?: 0L
+            Triple(matching.size, totalFiles, totalSize to latestDate)
+        }
+    }
+
+    val filteredRemoteBackups = remember(remoteBackups, activeLibraryCategory, searchBackupQuery) {
+        remoteBackups.filter { b ->
+            val matchesCat = activeLibraryCategory == SavedMessagesLibraryCategory.SWITCHCLONE_BACKUPS ||
+                b.libraryCategoryId == activeLibraryCategory.id ||
+                activeLibraryCategory.id in b.libraryCategories
+            val q = searchBackupQuery.trim()
+            val matchesQuery = q.isBlank() ||
+                b.backupId.contains(q, ignoreCase = true) ||
+                b.originalFileName.contains(q, ignoreCase = true) ||
+                b.libraryCategoryId.contains(q, ignoreCase = true) ||
+                b.deviceId.contains(q, ignoreCase = true)
+            matchesCat && matchesQuery
+        }
     }
 
     LazyColumn(
@@ -802,14 +847,20 @@ private fun TelegramCloudRestoreAndHistoryTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    SectionHeading("Storage & Deduplication", "AES-256 Verified")
+                    SectionHeading("Saved Messages Backup Library", "MTProto AES-256")
+                    Text(
+                        "Telegram Saved Messages is a single chat. SwitchClone organizes your backups into 10 virtual library categories using standardized searchable captions (BACKUP_ID, CATEGORY, SHA256_CHECKSUM, DEVICE_ID) and encrypted manifests.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(2.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column {
                             Text("Local Backups", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(Formatters.formatBytes(localStorageBytes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("Telegram Cloud", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Saved Messages Cloud", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(Formatters.formatBytes(totalCloudBytes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MintSuccess)
                         }
                     }
@@ -824,27 +875,104 @@ private fun TelegramCloudRestoreAndHistoryTab(
             }
         }
 
+        // 10-Category Structured Saved Messages Library Cards
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Telegram Cloud Backups (${remoteBackups.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                if (settings.telegramLinked) {
-                    TextButton(onClick = onRefreshRemote) { Text("Sync List") }
-                } else {
-                    TextButton(onClick = onConnectTelegram) { Text("Connect") }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Browse Saved Messages Categories (10)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(SavedMessagesLibraryCategory.entries, key = { it.id }) { cat ->
+                        val stats = categoryStatsMap[cat]
+                        val backupCount = stats?.first ?: 0
+                        val fileCount = stats?.second ?: 0
+                        val totalBytes = stats?.third?.first ?: 0L
+                        val latestMillis = stats?.third?.second ?: 0L
+                        val selected = activeLibraryCategory == cat
+
+                        TactileCard(
+                            onClick = { activeLibraryCategory = cat },
+                            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.width(196.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = cat.displayTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$backupCount backup(s) • $fileCount file(s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Total: ${Formatters.formatBytes(totalBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (latestMillis > 0L) "Latest: ${Formatters.formatTimestamp(latestMillis)}"
+                                    else cat.hashTag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        if (remoteBackups.isEmpty()) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${activeLibraryCategory.displayTitle} (${filteredRemoteBackups.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (settings.telegramLinked) {
+                        TextButton(onClick = onRefreshRemote) { Text("Sync Saved Messages") }
+                    } else {
+                        TextButton(onClick = onConnectTelegram) { Text("Sign In") }
+                    }
+                }
+
+                androidx.compose.material3.OutlinedTextField(
+                    value = searchBackupQuery,
+                    onValueChange = { searchBackupQuery = it },
+                    placeholder = { Text("Search Saved Messages by BACKUP_ID, filename, or DEVICE_ID...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("saved_messages_search_input")
+                )
+            }
+        }
+
+        if (filteredRemoteBackups.isEmpty()) {
             item {
                 TactileCard {
                     Text(
-                        text = if (settings.telegramLinked) "No cloud snapshots found yet. Create an encrypted backup or tap Sync List."
-                        else "Connect your Telegram account to list and restore cloud backups.",
+                        text = if (settings.telegramLinked)
+                            "No backups found in ${activeLibraryCategory.displayTitle}. Upload an encrypted backup or switch categories above."
+                        else "Sign in with your Telegram account (MTProto) to browse and restore backups from Saved Messages.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)
@@ -852,9 +980,11 @@ private fun TelegramCloudRestoreAndHistoryTab(
                 }
             }
         } else {
-            items(remoteBackups, key = { it.backupId }) { remote ->
+            items(filteredRemoteBackups, key = { it.backupId }) { remote ->
                 val allPartsReady = remote.parts.isNotEmpty() && remote.parts.all { it.telegramFileId.isNotBlank() }
                 val fileNameDisplay = remote.originalFileName.ifBlank { "${remote.backupId}.zip" }
+                val libCategory = SavedMessagesLibraryCategory.fromId(remote.libraryCategoryId)
+
                 TactileCard {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -866,15 +996,21 @@ private fun TelegramCloudRestoreAndHistoryTab(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    libCategory.displayTitle,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
                                 Text(fileNameDisplay, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "BACKUP_ID: ${remote.backupId} • ${remote.deviceName}",
+                                    "BACKUP_ID: ${remote.backupId} • DEVICE_ID: ${remote.deviceId.ifBlank { remote.deviceName }}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             IconButton(onClick = { onDeleteCloudBackup(remote) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete cloud backup")
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete from Saved Messages")
                             }
                         }
 
@@ -883,12 +1019,12 @@ private fun TelegramCloudRestoreAndHistoryTab(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                "${remote.backupMode} • ${Formatters.formatBytes(remote.totalEncryptedBytes)} • ${remote.parts.size} Part(s)",
+                                "${remote.itemCount} File(s) • ${Formatters.formatBytes(remote.totalEncryptedBytes)} • ${remote.parts.size} Part(s)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                Formatters.formatTimestamp(remote.createdAtMillis),
+                                remote.backupDateUtc.ifBlank { Formatters.formatTimestamp(remote.createdAtMillis) },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -896,7 +1032,7 @@ private fun TelegramCloudRestoreAndHistoryTab(
 
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TactileStampPill(
-                                text = "UPLOADED",
+                                text = "Saved Messages",
                                 backgroundColor = MintSuccess.copy(alpha = 0.15f),
                                 contentColor = MintSuccess
                             )
@@ -906,7 +1042,7 @@ private fun TelegramCloudRestoreAndHistoryTab(
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             TactileStampPill(
-                                text = if (allPartsReady) "Restore Ready (${remote.parts.size}/${remote.parts.size})" else "Incomplete Parts"
+                                text = if (allPartsReady) "Parts (${remote.parts.size}/${remote.parts.size})" else "Incomplete Parts"
                             )
                         }
 
@@ -918,7 +1054,7 @@ private fun TelegramCloudRestoreAndHistoryTab(
                                 onClick = { onInspectParts(remote) },
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.ViewList, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Rounded.ViewList, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Parts (${remote.parts.size})")
                             }
@@ -931,7 +1067,7 @@ private fun TelegramCloudRestoreAndHistoryTab(
                         }
 
                         TactileActionButton(
-                            text = "One-Tap Merge & Restore Complete Backup",
+                            text = "Search BACKUP_ID, Merge & Restore",
                             icon = Icons.Rounded.CloudDownload,
                             enabled = allPartsReady,
                             onClick = { onOneTapCompleteRestore(remote) },

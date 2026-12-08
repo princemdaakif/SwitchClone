@@ -301,7 +301,7 @@ abstract class AppDatabase : RoomDatabase() {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "swiftclone_db"
+                    "switchclone_db"
                 )
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()

@@ -67,7 +67,7 @@ import com.example.ui.screens.RadarConnectScreen
 import com.example.ui.screens.ReceiveScreen
 import com.example.ui.screens.SendPickerScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.theme.SwiftCloneTheme
+import com.example.ui.theme.SwitchCloneTheme
 import kotlinx.serialization.Serializable
 
 @Serializable object RoutePermissions
@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity() {
             val viewModel: MainViewModel = viewModel()
             val settings by viewModel.settings.collectAsStateWithLifecycle()
 
-            SwiftCloneTheme(settings = settings) {
+            SwitchCloneTheme(settings = settings) {
                 SwitchCloneAppRoot(viewModel = viewModel)
             }
         }
@@ -144,7 +144,7 @@ private fun SwitchCloneAppRoot(viewModel: MainViewModel) {
     val safFolders by viewModel.safFolders.collectAsStateWithLifecycle()
     val pickedCloudFiles by viewModel.pickedCloudFileUris.collectAsStateWithLifecycle()
     val cloudProgress by viewModel.cloudProgress.collectAsStateWithLifecycle()
-    val telegramLinkSession by viewModel.telegramLinkSession.collectAsStateWithLifecycle()
+    val telegramAuthState by viewModel.telegramAuthUiState.collectAsStateWithLifecycle()
     val remoteBackups by viewModel.remoteBackups.collectAsStateWithLifecycle()
     val cloudBackupRuns by viewModel.cloudBackupRuns.collectAsStateWithLifecycle()
     val cloudRestoreRuns by viewModel.cloudRestoreRuns.collectAsStateWithLifecycle()
@@ -291,28 +291,28 @@ private fun SwitchCloneAppRoot(viewModel: MainViewModel) {
                 startDestination = startDest,
                 enterTransition = {
                     if (settings.animationsEnabled) {
-                        fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 14 }
+                        fadeIn(tween(180))
                     } else {
                         fadeIn(tween(0))
                     }
                 },
                 exitTransition = {
                     if (settings.animationsEnabled) {
-                        fadeOut(tween(180))
+                        fadeOut(tween(150))
                     } else {
                         fadeOut(tween(0))
                     }
                 },
                 popEnterTransition = {
                     if (settings.animationsEnabled) {
-                        fadeIn(tween(200)) + slideInHorizontally(tween(200)) { -it / 14 }
+                        fadeIn(tween(180))
                     } else {
                         fadeIn(tween(0))
                     }
                 },
                 popExitTransition = {
                     if (settings.animationsEnabled) {
-                        fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { it / 14 }
+                        fadeOut(tween(150))
                     } else {
                         fadeOut(tween(0))
                     }
@@ -333,11 +333,11 @@ private fun SwitchCloneAppRoot(viewModel: MainViewModel) {
 
                 composable<RouteHome> {
                     val missingCore = permissions.count { it.isRequiredForCore && !it.isGranted }
-                    val chatLabel = remember(settings.telegramChatLabel, settings.telegramBotUsername) {
+                    val chatLabel = remember(settings.telegramChatLabel, settings.telegramPhoneMasked) {
                         when {
                             settings.telegramChatLabel.isNotBlank() -> settings.telegramChatLabel
-                            settings.telegramBotUsername.isNotBlank() -> "@${settings.telegramBotUsername}"
-                            else -> "Linked"
+                            settings.telegramPhoneMasked.isNotBlank() -> "Saved Messages (${settings.telegramPhoneMasked})"
+                            else -> "Saved Messages"
                         }
                     }
                     HomeScreen(
@@ -405,7 +405,7 @@ private fun SwitchCloneAppRoot(viewModel: MainViewModel) {
                         safFolders = safFolders,
                         pickedFilesCount = pickedCloudFiles.size,
                         cloudProgress = cloudProgress,
-                        telegramLinkSession = telegramLinkSession,
+                        telegramAuthState = telegramAuthState,
                         remoteBackups = remoteBackups,
                         cloudBackupRuns = cloudBackupRuns,
                         cloudRestoreRuns = cloudRestoreRuns,
@@ -435,8 +435,12 @@ private fun SwitchCloneAppRoot(viewModel: MainViewModel) {
                                 }
                             }
                         },
-                        onStartTelegramLinking = { url -> viewModel.startTelegramLinking(url) },
-                        onCancelTelegramLinking = { viewModel.cancelTelegramLinking() },
+                        onSendTelegramCode = { url, phone, apiId, apiHash ->
+                            viewModel.sendTelegramLoginCode(url, phone, apiId, apiHash)
+                        },
+                        onVerifyTelegramOtp = { otp -> viewModel.verifyTelegramLoginOtp(otp) },
+                        onVerifyTelegram2fa = { pw2fa -> viewModel.verifyTelegramTwoFactorPassword(pw2fa) },
+                        onResetTelegramAuth = { viewModel.resetTelegramAuthFlow() },
                         onUnlinkTelegram = { viewModel.unlinkTelegramAccount() },
                         onToggleCloudCategory = { viewModel.toggleCloudCategory(it) },
                         onSelectAllCloudCategories = { viewModel.selectAllCloudCategories() },

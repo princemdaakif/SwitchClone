@@ -255,9 +255,7 @@ fun SettingsScreen(
                 subtitle = "Appearance, Cloud Backup, Security & Engine",
                 leadingIcon = onBack?.let { Icons.AutoMirrored.Rounded.ArrowBack } ?: Icons.Rounded.Security,
                 onLeadingClick = { onBack?.invoke() ?: onOpenPermissionsSetup() },
-                brandIcon = if (onBack == null) Icons.Rounded.Palette else null,
-                trailingIcon = Icons.Rounded.Security,
-                onTrailingClick = onOpenPermissionsSetup
+                brandIcon = if (onBack == null) Icons.Rounded.Palette else null
             )
 
             OutlinedTextField(

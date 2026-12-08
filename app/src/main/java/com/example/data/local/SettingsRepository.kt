@@ -14,6 +14,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.backup.BackupCryptoEngine
 import com.example.backup.BackupScheduleMode
+import com.example.backup.KeystorePassphraseVault
 import com.example.backup.TelegramChunkPreset
 import com.example.data.model.AppLanguage
 import com.example.data.model.ThemeAccentPreset
@@ -22,8 +23,9 @@ import com.example.util.Formatters
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.security.SecureRandom
+import java.util.UUID
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "swiftclone_prefs")
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "switchclone_prefs")
 
 @Immutable
 data class AppSettings(
@@ -44,6 +46,7 @@ data class AppSettings(
     val appLockPinSalt: String = "",
     val hideSensitivePreviews: Boolean = false,
     val deviceName: String = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}",
+    val deviceUniqueId: String = "DEV_${Build.MODEL.replace(Regex("[^a-zA-Z0-9]"), "_")}",
     val shizukuModeEnabled: Boolean = false,
     val parallelThreads: Int = 3,
     val autoVerifySha256: Boolean = true,
@@ -51,7 +54,9 @@ data class AppSettings(
     val telegramLinked: Boolean = false,
     val telegramSessionToken: String = "",
     val telegramChatLabel: String = "",
+    val telegramPhoneMasked: String = "",
     val telegramBotUsername: String = "",
+    val telegramStoragePeer: String = "Saved Messages",
     val cloudWifiOnly: Boolean = true,
     val cloudIncrementalEnabled: Boolean = true,
     val cloudScheduleMode: BackupScheduleMode = BackupScheduleMode.OFF,
@@ -87,14 +92,18 @@ class SettingsRepository(private val context: Context) {
         val APP_LOCK_PIN_SALT = stringPreferencesKey("app_lock_pin_salt")
         val HIDE_SENSITIVE_PREVIEWS = booleanPreferencesKey("hide_sensitive_previews")
         val DEVICE_NAME = stringPreferencesKey("device_name")
+        val DEVICE_UNIQUE_ID = stringPreferencesKey("device_unique_id")
         val SHIZUKU_MODE = booleanPreferencesKey("shizuku_mode")
         val PARALLEL_THREADS = intPreferencesKey("parallel_threads")
         val AUTO_VERIFY_SHA256 = booleanPreferencesKey("auto_verify_sha256")
         val TG_BACKEND_URL = stringPreferencesKey("tg_backend_url")
         val TG_LINKED = booleanPreferencesKey("tg_linked")
-        val TG_SESSION_TOKEN = stringPreferencesKey("tg_session_token")
+        val TG_SEALED_SESSION_TOKEN = stringPreferencesKey("tg_sealed_session_token")
+        val TG_SESSION_TOKEN_LEGACY = stringPreferencesKey("tg_session_token")
         val TG_CHAT_LABEL = stringPreferencesKey("tg_chat_label")
+        val TG_PHONE_MASKED = stringPreferencesKey("tg_phone_masked")
         val TG_BOT_USERNAME = stringPreferencesKey("tg_bot_username")
+        val TG_STORAGE_PEER = stringPreferencesKey("tg_storage_peer")
         val CLOUD_WIFI_ONLY = booleanPreferencesKey("cloud_wifi_only")
         val CLOUD_INCREMENTAL = booleanPreferencesKey("cloud_incremental")
         val CLOUD_SCHEDULE = stringPreferencesKey("cloud_schedule")
@@ -117,6 +126,11 @@ class SettingsRepository(private val context: Context) {
         val chunkPreset = runCatching { TelegramChunkPreset.valueOf(prefs[Keys.TG_CHUNK_PRESET] ?: TelegramChunkPreset.SAFE_16MB.name) }
             .getOrDefault(TelegramChunkPreset.SAFE_16MB)
 
+        val sealedToken = prefs[Keys.TG_SEALED_SESSION_TOKEN] ?: prefs[Keys.TG_SESSION_TOKEN_LEGACY] ?: ""
+        val unsealedSessionToken = KeystorePassphraseVault.unsealSessionToken(sealedToken)
+        val sanitizedModel = Build.MODEL.replace(Regex("[^a-zA-Z0-9]"), "_").ifBlank { "Android" }
+        val deviceId = prefs[Keys.DEVICE_UNIQUE_ID] ?: "DEV_${sanitizedModel}"
+
         AppSettings(
             setupCompleted = prefs[Keys.SETUP_COMPLETED] ?: false,
             themeMode = themeMode,
@@ -136,14 +150,17 @@ class SettingsRepository(private val context: Context) {
             hideSensitivePreviews = prefs[Keys.HIDE_SENSITIVE_PREVIEWS] ?: false,
             deviceName = prefs[Keys.DEVICE_NAME]
                 ?: "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}",
+            deviceUniqueId = deviceId,
             shizukuModeEnabled = prefs[Keys.SHIZUKU_MODE] ?: false,
             parallelThreads = prefs[Keys.PARALLEL_THREADS] ?: 3,
             autoVerifySha256 = prefs[Keys.AUTO_VERIFY_SHA256] ?: true,
             telegramBackendUrl = prefs[Keys.TG_BACKEND_URL] ?: "",
-            telegramLinked = prefs[Keys.TG_LINKED] ?: false,
-            telegramSessionToken = prefs[Keys.TG_SESSION_TOKEN] ?: "",
+            telegramLinked = (prefs[Keys.TG_LINKED] ?: false) && unsealedSessionToken.isNotBlank(),
+            telegramSessionToken = unsealedSessionToken,
             telegramChatLabel = prefs[Keys.TG_CHAT_LABEL] ?: "",
+            telegramPhoneMasked = prefs[Keys.TG_PHONE_MASKED] ?: "",
             telegramBotUsername = prefs[Keys.TG_BOT_USERNAME] ?: "",
+            telegramStoragePeer = prefs[Keys.TG_STORAGE_PEER] ?: "Saved Messages",
             cloudWifiOnly = prefs[Keys.CLOUD_WIFI_ONLY] ?: true,
             cloudIncrementalEnabled = prefs[Keys.CLOUD_INCREMENTAL] ?: true,
             cloudScheduleMode = scheduleMode,
@@ -198,27 +215,42 @@ class SettingsRepository(private val context: Context) {
     suspend fun setParallelThreads(count: Int) { context.dataStore.edit { it[Keys.PARALLEL_THREADS] = count.coerceIn(1, 6) } }
     suspend fun setAutoVerifySha256(enabled: Boolean) { context.dataStore.edit { it[Keys.AUTO_VERIFY_SHA256] = enabled } }
 
+    /**
+     * Encrypts [sessionToken] via AndroidKeyStore AES-256-GCM before writing to DataStore.
+     */
     suspend fun saveTelegramConnection(
         backendUrl: String,
         linked: Boolean,
         sessionToken: String,
         chatLabel: String,
-        botUsername: String
+        botUsername: String,
+        phoneMasked: String = "",
+        storagePeer: String = "Saved Messages"
     ) {
+        val sealedToken = KeystorePassphraseVault.sealSessionToken(sessionToken)
+        val modelTag = Build.MODEL.replace(Regex("[^a-zA-Z0-9]"), "_").ifBlank { "Android" }
         context.dataStore.edit {
-            it[Keys.TG_BACKEND_URL] = backendUrl
+            it[Keys.TG_BACKEND_URL] = backendUrl.trim()
             it[Keys.TG_LINKED] = linked
-            it[Keys.TG_SESSION_TOKEN] = sessionToken
+            it[Keys.TG_SEALED_SESSION_TOKEN] = sealedToken
+            it.remove(Keys.TG_SESSION_TOKEN_LEGACY)
             it[Keys.TG_CHAT_LABEL] = chatLabel
+            it[Keys.TG_PHONE_MASKED] = phoneMasked
             it[Keys.TG_BOT_USERNAME] = botUsername
+            it[Keys.TG_STORAGE_PEER] = storagePeer
+            if (it[Keys.DEVICE_UNIQUE_ID].isNullOrBlank()) {
+                it[Keys.DEVICE_UNIQUE_ID] = "DEV_${UUID.randomUUID().toString().take(6).uppercase()}_$modelTag"
+            }
         }
     }
 
     suspend fun clearTelegramConnection() {
         context.dataStore.edit {
             it[Keys.TG_LINKED] = false
-            it[Keys.TG_SESSION_TOKEN] = ""
+            it[Keys.TG_SEALED_SESSION_TOKEN] = ""
+            it.remove(Keys.TG_SESSION_TOKEN_LEGACY)
             it[Keys.TG_CHAT_LABEL] = ""
+            it[Keys.TG_PHONE_MASKED] = ""
             it[Keys.TG_BOT_USERNAME] = ""
         }
     }

@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,13 +14,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -35,6 +37,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,12 +47,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.backup.CloudBackupCategory
 import com.example.backup.CloudBackupManifest
 import com.example.backup.RestoreReportSummary
-import com.example.backup.TelegramLinkStartResponse
+import com.example.backup.SavedMessagesLibraryCategory
+import com.example.backup.TelegramMtprotoAuthStage
+import com.example.backup.TelegramMtprotoAuthUiState
 import com.example.permissions.PermissionManager
 import com.example.ui.components.TactileActionButton
 import com.example.ui.components.TactilePillChip
@@ -60,98 +66,318 @@ import com.example.util.Formatters
 @Composable
 fun TelegramConnectDialog(
     initialBackendUrl: String,
-    activeLinkSession: TelegramLinkStartResponse?,
-    onStartLinking: (String) -> Unit,
-    onCancelLinking: () -> Unit,
+    authState: TelegramMtprotoAuthUiState,
+    onSendCode: (backendUrl: String, phoneNumber: String, apiId: String, apiHash: String) -> Unit,
+    onVerifyOtp: (otpCode: String) -> Unit,
+    onVerify2fa: (password2fa: String) -> Unit,
+    onResetFlow: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
     var backendUrl by remember(initialBackendUrl) {
-        mutableStateOf(initialBackendUrl.ifBlank { "https://" })
+        mutableStateOf(initialBackendUrl.ifBlank { "http://10.0.2.2:8787" })
+    }
+    var phoneNumber by remember { mutableStateOf("+") }
+    var showCustomApiCreds by remember { mutableStateOf(false) }
+    var apiIdInput by remember { mutableStateOf("") }
+    var apiHashInput by remember { mutableStateOf("") }
+
+    // Transient in-memory UI state for OTP & 2FA password — immediately cleared after submission
+    var otpCode by remember { mutableStateOf("") }
+    var twoFactorPassword by remember { mutableStateOf("") }
+
+    LaunchedEffect(authState.stage) {
+        if (authState.stage == TelegramMtprotoAuthStage.AUTHENTICATED) {
+            otpCode = ""
+            twoFactorPassword = ""
+            onDismiss()
+        }
     }
 
     AlertDialog(
         onDismissRequest = {
-            onCancelLinking()
+            otpCode = ""
+            twoFactorPassword = ""
             onDismiss()
         },
+        icon = {
+            Icon(
+                imageVector = when (authState.stage) {
+                    TelegramMtprotoAuthStage.OTP_ENTRY,
+                    TelegramMtprotoAuthStage.VERIFYING_OTP -> Icons.Rounded.Sms
+                    TelegramMtprotoAuthStage.PASSWORD_2FA_ENTRY,
+                    TelegramMtprotoAuthStage.VERIFYING_2FA -> Icons.Rounded.Key
+                    else -> Icons.Rounded.PhoneAndroid
+                },
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
         title = {
-            Text("Connect Telegram Cloud", fontWeight = FontWeight.Bold)
+            Column {
+                Text(
+                    text = when (authState.stage) {
+                        TelegramMtprotoAuthStage.OTP_ENTRY,
+                        TelegramMtprotoAuthStage.VERIFYING_OTP -> "Enter Telegram Login Code"
+                        TelegramMtprotoAuthStage.PASSWORD_2FA_ENTRY,
+                        TelegramMtprotoAuthStage.VERIFYING_2FA -> "Two-Step Verification (2FA)"
+                        else -> "Sign In to Telegram (MTProto)"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Personal Saved Messages Cloud Storage",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Backups are encrypted locally (AES-256-GCM) before upload. Your Telegram bot token stays on your relay server — never inside the APK.",
+                    text = "Connect your own Telegram account via official MTProto. All AES-256-GCM encrypted backup parts are uploaded directly to your personal Saved Messages. OTP codes and 2FA passwords are never stored, and your session is encrypted in Android KeyStore.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedTextField(
-                    value = backendUrl,
-                    onValueChange = { backendUrl = it },
-                    label = { Text("HTTPS Relay Backend URL") },
-                    placeholder = { Text("https://relay.yourdomain.com") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("telegram_backend_url_input")
-                )
 
-                if (activeLinkSession != null) {
+                if (!authState.errorMessage.isNullOrBlank()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp)
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        Text(
+                            text = authState.errorMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                when (authState.stage) {
+                    TelegramMtprotoAuthStage.PHONE_ENTRY,
+                    TelegramMtprotoAuthStage.SENDING_CODE -> {
+                        OutlinedTextField(
+                            value = backendUrl,
+                            onValueChange = { backendUrl = it },
+                            label = { Text("MTProto Backend Server URL") },
+                            placeholder = { Text("https://mtproto.yourdomain.com") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("telegram_backend_url_input")
+                        )
+
+                        OutlinedTextField(
+                            value = phoneNumber,
+                            onValueChange = { phoneNumber = it },
+                            label = { Text("Telegram Phone Number (+CountryCode)") },
+                            placeholder = { Text("+14155552671") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("telegram_phone_number_input")
+                        )
+
+                        TextButton(
+                            onClick = { showCustomApiCreds = !showCustomApiCreds }
                         ) {
+                            Text(
+                                if (showCustomApiCreds) "Hide custom API ID / API Hash"
+                                else "Optional: Custom my.telegram.org API ID & Hash"
+                            )
+                        }
+
+                        AnimatedVisibility(visible = showCustomApiCreds) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = apiIdInput,
+                                    onValueChange = { apiIdInput = it.filter { ch -> ch.isDigit() } },
+                                    label = { Text("Telegram API ID (optional if set on server)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = apiHashInput,
+                                    onValueChange = { apiHashInput = it },
+                                    label = { Text("Telegram API Hash (optional if set on server)") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
+                        if (authState.stage == TelegramMtprotoAuthStage.SENDING_CODE) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                 Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "Waiting for @${activeLinkSession.botUsername}...",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            Text(
-                                text = "Link Code: ${activeLinkSession.linkCode}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(activeLinkSession.deepLinkUrl)).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        context.startActivity(intent)
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Open Telegram Bot")
+                                Text("Requesting OTP code via Telegram MTProto...", style = MaterialTheme.typography.labelMedium)
                             }
                         }
+                    }
+
+                    TelegramMtprotoAuthStage.OTP_ENTRY,
+                    TelegramMtprotoAuthStage.VERIFYING_OTP -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Code sent to ${authState.phoneMasked}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Delivery: ${authState.codeDeliveryType}. Enter the 5-digit code from Telegram or SMS.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = otpCode,
+                            onValueChange = { input -> otpCode = input.filter { it.isDigit() }.take(8) },
+                            label = { Text("Telegram OTP Code (never stored)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("telegram_otp_code_input")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = {
+                                otpCode = ""
+                                onResetFlow()
+                            }) {
+                                Text("Change Phone Number")
+                            }
+                            if (authState.stage == TelegramMtprotoAuthStage.VERIFYING_OTP) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                    }
+
+                    TelegramMtprotoAuthStage.PASSWORD_2FA_ENTRY,
+                    TelegramMtprotoAuthStage.VERIFYING_2FA -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Two-Step Verification Enabled",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (authState.passwordHint.isNotBlank()) {
+                                    Text(
+                                        text = "Hint: ${authState.passwordHint}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = twoFactorPassword,
+                            onValueChange = { twoFactorPassword = it },
+                            label = { Text("Telegram 2FA Cloud Password (never stored)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("telegram_2fa_password_input")
+                        )
+
+                        if (authState.stage == TelegramMtprotoAuthStage.VERIFYING_2FA) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Verifying SRP 2FA proof...", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    TelegramMtprotoAuthStage.AUTHENTICATED -> {
+                        Text(
+                            text = "Connected to Telegram Saved Messages!",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MintSuccess,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
         },
         confirmButton = {
-            if (activeLinkSession == null) {
-                TactileActionButton(
-                    text = "Generate Link",
-                    onClick = { onStartLinking(backendUrl) },
-                    modifier = Modifier.testTag("telegram_start_link_button")
-                )
+            when (authState.stage) {
+                TelegramMtprotoAuthStage.PHONE_ENTRY,
+                TelegramMtprotoAuthStage.SENDING_CODE -> {
+                    TactileActionButton(
+                        text = "Send OTP Code",
+                        enabled = authState.stage != TelegramMtprotoAuthStage.SENDING_CODE && phoneNumber.length >= 8,
+                        onClick = { onSendCode(backendUrl, phoneNumber, apiIdInput, apiHashInput) },
+                        modifier = Modifier.testTag("telegram_send_code_button")
+                    )
+                }
+
+                TelegramMtprotoAuthStage.OTP_ENTRY,
+                TelegramMtprotoAuthStage.VERIFYING_OTP -> {
+                    TactileActionButton(
+                        text = "Verify OTP",
+                        enabled = authState.stage != TelegramMtprotoAuthStage.VERIFYING_OTP && otpCode.length >= 4,
+                        onClick = {
+                            val submitted = otpCode
+                            otpCode = ""
+                            onVerifyOtp(submitted)
+                        },
+                        modifier = Modifier.testTag("telegram_verify_otp_button")
+                    )
+                }
+
+                TelegramMtprotoAuthStage.PASSWORD_2FA_ENTRY,
+                TelegramMtprotoAuthStage.VERIFYING_2FA -> {
+                    TactileActionButton(
+                        text = "Verify 2FA Password",
+                        enabled = authState.stage != TelegramMtprotoAuthStage.VERIFYING_2FA && twoFactorPassword.isNotEmpty(),
+                        onClick = {
+                            val submitted = twoFactorPassword
+                            twoFactorPassword = ""
+                            onVerify2fa(submitted)
+                        },
+                        modifier = Modifier.testTag("telegram_verify_2fa_button")
+                    )
+                }
+
+                TelegramMtprotoAuthStage.AUTHENTICATED -> Unit
             }
         },
         dismissButton = {
             TextButton(
                 onClick = {
-                    onCancelLinking()
+                    otpCode = ""
+                    twoFactorPassword = ""
                     onDismiss()
                 }
             ) {
@@ -242,14 +468,17 @@ fun SmartRestorePickerDialog(
         if (fileQuery.isBlank()) manifest.entries
         else manifest.entries.filter { it.displayName.contains(fileQuery, ignoreCase = true) }
     }
+    val libCat = remember(manifest.libraryCategoryId) {
+        SavedMessagesLibraryCategory.fromId(manifest.libraryCategoryId)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Smart Restore", fontWeight = FontWeight.Bold)
+                Text("Smart Restore from Saved Messages", fontWeight = FontWeight.Bold)
                 Text(
-                    "${manifest.deviceModel} • ${Formatters.formatTimestamp(manifest.createdAtMillis)}",
+                    "${libCat.displayTitle} • ${manifest.deviceModel} • ${Formatters.formatTimestamp(manifest.createdAtMillis)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -357,12 +586,22 @@ fun RestoreReportDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.Security, contentDescription = null, tint = MintSuccess) },
-        title = { Text("Restore Verification Report", fontWeight = FontWeight.Bold) },
+        title = { Text("Saved Messages Restore Report", fontWeight = FontWeight.Bold) },
         text = {
             LazyColumn(
                 modifier = Modifier.heightIn(max = 360.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (report.libraryCategoryTitle.isNotBlank()) {
+                    item {
+                        Text(
+                            "${report.libraryCategoryTitle} • ${report.backupId} (${report.originalFileName})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
                 item {
                     ReportBadgeRow(
                         icon = Icons.Rounded.CheckCircle,
@@ -457,6 +696,9 @@ private fun ReportBadgeRow(
 fun BackupPartsInspectorDialog(
     backupId: String,
     originalFileName: String,
+    libraryCategoryId: String,
+    deviceId: String,
+    backupDateUtc: String,
     backupMode: String,
     totalBytes: Long,
     plainSha256: String,
@@ -464,33 +706,48 @@ fun BackupPartsInspectorDialog(
     onOneTapRestore: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val libCategory = remember(libraryCategoryId) {
+        SavedMessagesLibraryCategory.fromId(libraryCategoryId)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Inspect Split Parts (${parts.size})", fontWeight = FontWeight.Bold)
+                Text("Saved Messages Parts (${parts.size})", fontWeight = FontWeight.Bold)
                 Text(
-                    "$backupId • ${originalFileName.ifBlank { "$backupId.zip" }}",
+                    "${libCategory.displayTitle} • $backupId",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Type: $backupMode • Total Size: ${Formatters.formatBytes(totalBytes)}",
-                    style = MaterialTheme.typography.labelMedium
+                    "ORIGINAL_FILENAME: ${originalFileName.ifBlank { "$backupId.zip" }}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
                 )
+                Text(
+                    "TYPE: $backupMode • TOTAL_PARTS: ${parts.size} • FILE_SIZE: ${Formatters.formatBytes(totalBytes)}",
+                    style = MaterialTheme.typography.labelSmall
+                )
+                if (deviceId.isNotBlank() || backupDateUtc.isNotBlank()) {
+                    Text(
+                        "DEVICE_ID: ${deviceId.ifBlank { "Android" }} • BACKUP_DATE: ${backupDateUtc.ifBlank { "Verified" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (plainSha256.isNotBlank()) {
                     Text(
-                        "Whole-File SHA-256: ${plainSha256.take(16)}...${plainSha256.takeLast(8)}",
+                        "SHA256_CHECKSUM: ${plainSha256.take(16)}...${plainSha256.takeLast(8)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 280.dp),
+                    modifier = Modifier.heightIn(max = 260.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(parts.sortedBy { it.partIndex }, key = { it.partIndex }) { part ->
@@ -510,7 +767,7 @@ fun BackupPartsInspectorDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        "Part ${part.partIndex.toString().padStart(3, '0')}/${part.totalParts.toString().padStart(3, '0')} • ${part.fileName}",
+                                        "PART_NUMBER: ${part.partIndex.toString().padStart(3, '0')}/${part.totalParts.toString().padStart(3, '0')} • ${part.fileName}",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -522,12 +779,12 @@ fun BackupPartsInspectorDialog(
                                     )
                                 }
                                 Text(
-                                    "Size: ${Formatters.formatBytes(part.encryptedSizeBytes)} • FILE_ID: ${part.fileId} • Msg #${part.telegramMessageId}",
+                                    "FILE_SIZE: ${Formatters.formatBytes(part.encryptedSizeBytes)} • FILE_ID: ${part.fileId} • Msg #${part.telegramMessageId}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    "CHECKSUM: ${part.encryptedSha256.take(20)}...",
+                                    "SHA256_CHECKSUM: ${part.encryptedSha256.take(22)}...",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -539,7 +796,7 @@ fun BackupPartsInspectorDialog(
         },
         confirmButton = {
             TactileActionButton(
-                text = "Restore Complete Backup",
+                text = "Search, Verify, Merge & Restore",
                 onClick = onOneTapRestore,
                 modifier = Modifier.testTag("inspector_restore_complete_button")
             )
@@ -549,4 +806,3 @@ fun BackupPartsInspectorDialog(
         }
     )
 }
-

@@ -1,10 +1,14 @@
 package com.example
 
 import com.example.backup.BackupCryptoEngine
+import com.example.backup.CloudBackupCategory
+import com.example.backup.SavedMessagesCaptionFormatter
+import com.example.backup.SavedMessagesLibraryCategory
 import com.example.util.Formatters
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -98,5 +102,77 @@ class BackupCryptoAndThemeTest {
         val wrongVerifier = BackupCryptoEngine.computeLocalPasswordVerifier("000000".toCharArray(), salt)
         assertEquals(verifier1, verifier2)
         assertFalse(verifier1 == wrongVerifier)
+    }
+
+    @Test
+    fun `SavedMessagesCaptionFormatter formats and parses all 9 required Saved Messages fields`() {
+        val caption = SavedMessagesCaptionFormatter.formatPartCaption(
+            backupId = "BKP_20261207_210000_ABCD",
+            libraryCategory = SavedMessagesLibraryCategory.VIDEOS,
+            originalFileName = "Family_4K_Video.mp4",
+            partNumber = 2,
+            totalParts = 5,
+            fileSizeBytes = 16_777_216L,
+            backupDateUtc = "2026-12-07 21:00:00 UTC",
+            sha256Checksum = "a1b2c3d4e5f60123456789abcdefa1b2c3d4e5f60123456789abcdef01234567",
+            deviceId = "DEV_VIVO_T2PRO",
+            backupMode = "SINGLE_LARGE_FILE"
+        )
+
+        assertTrue(caption.contains("BACKUP_ID: BKP_20261207_210000_ABCD"))
+        assertTrue(caption.contains("CATEGORY: 🎬 Videos (VIDEOS)"))
+        assertTrue(caption.contains("ORIGINAL_FILENAME: Family_4K_Video.mp4"))
+        assertTrue(caption.contains("PART_NUMBER: 002"))
+        assertTrue(caption.contains("TOTAL_PARTS: 005"))
+        assertTrue(caption.contains("FILE_SIZE: 16777216"))
+        assertTrue(caption.contains("BACKUP_DATE: 2026-12-07 21:00:00 UTC"))
+        assertTrue(caption.contains("SHA256_CHECKSUM: a1b2c3d4e5f60123456789abcdefa1b2c3d4e5f60123456789abcdef01234567"))
+        assertTrue(caption.contains("DEVICE_ID: DEV_VIVO_T2PRO"))
+
+        val parsed = SavedMessagesCaptionFormatter.parseCaptionMetadata(caption)
+        assertEquals("BKP_20261207_210000_ABCD", parsed["BACKUP_ID"])
+        assertEquals("🎬 Videos (VIDEOS)", parsed["CATEGORY"])
+        assertEquals("Family_4K_Video.mp4", parsed["ORIGINAL_FILENAME"])
+        assertEquals("002", parsed["PART_NUMBER"])
+        assertEquals("005", parsed["TOTAL_PARTS"])
+        assertEquals("16777216", parsed["FILE_SIZE"])
+        assertEquals("2026-12-07 21:00:00 UTC", parsed["BACKUP_DATE"])
+        assertEquals("a1b2c3d4e5f60123456789abcdefa1b2c3d4e5f60123456789abcdef01234567", parsed["SHA256_CHECKSUM"])
+        assertEquals("DEV_VIVO_T2PRO", parsed["DEVICE_ID"])
+    }
+
+    @Test
+    fun `SavedMessagesLibraryCategory maps all 10 official SwitchClone backup categories`() {
+        assertEquals(10, SavedMessagesLibraryCategory.entries.size)
+        assertEquals(
+            SavedMessagesLibraryCategory.PHOTOS,
+            SavedMessagesLibraryCategory.resolveForBackup(setOf(CloudBackupCategory.PHOTOS), null)
+        )
+        assertEquals(
+            SavedMessagesLibraryCategory.SMS_CALL_LOGS,
+            SavedMessagesLibraryCategory.resolveForBackup(
+                setOf(CloudBackupCategory.SMS, CloudBackupCategory.CALL_LOGS),
+                null
+            )
+        )
+        assertEquals(
+            SavedMessagesLibraryCategory.APK_APPLICATIONS,
+            SavedMessagesLibraryCategory.resolveForBackup(
+                setOf(CloudBackupCategory.APPS_APK, CloudBackupCategory.APPS_LIST),
+                null
+            )
+        )
+        assertEquals(
+            SavedMessagesLibraryCategory.FULL_DEVICE_BACKUP,
+            SavedMessagesLibraryCategory.resolveForBackup(
+                setOf(
+                    CloudBackupCategory.PHOTOS,
+                    CloudBackupCategory.CONTACTS,
+                    CloudBackupCategory.APPS_APK,
+                    CloudBackupCategory.SYSTEM_SETTINGS
+                ),
+                null
+            )
+        )
     }
 }

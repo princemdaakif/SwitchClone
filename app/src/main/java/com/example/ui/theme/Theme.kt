@@ -41,7 +41,7 @@ data class AppDesignTokens(
 val LocalAppDesignTokens = staticCompositionLocalOf { AppDesignTokens() }
 
 @Composable
-fun SwiftCloneTheme(
+fun SwitchCloneTheme(
     settings: AppSettings = AppSettings(),
     content: @Composable () -> Unit
 ) {
@@ -181,7 +181,7 @@ fun SwiftCloneTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = SwiftCloneTypography,
+            typography = SwitchCloneTypography,
             shapes = shapes,
             content = content
         )

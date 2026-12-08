@@ -36,13 +36,36 @@ class CloudRestoreManager(
             val bytes = if (remote.encryptedManifestBase64.isNotBlank()) {
                 Base64.decode(remote.encryptedManifestBase64, Base64.DEFAULT)
             } else {
-                require(remote.manifestFileId.isNotBlank()) { "Manifest file missing on Telegram" }
+                require(remote.manifestFileId.isNotBlank()) { "Manifest file missing in Telegram Saved Messages" }
                 val tmp = File(context.cacheDir, "manifest_dl_${remote.backupId}.scbak")
                 client.downloadFileByIdWithRetry(backendUrl, sessionToken, remote.manifestFileId, tmp).getOrThrow()
                 tmp.readBytes().also { tmp.delete() }
             }
             val plain = BackupCryptoEngine.decryptBytes(bytes, password).toString(Charsets.UTF_8)
             json.decodeFromString<CloudBackupManifest>(plain)
+        }
+    }
+
+    /**
+     * Ensures existing restored files on disk are NEVER overwritten by appending a unique counter suffix
+     * whenever a destination file already exists.
+     */
+    private fun resolveNonOverwritingDestination(baseDir: File, relativePath: String): File {
+        val candidate = File(baseDir, relativePath).canonicalFile
+        require(candidate.path.startsWith(baseDir.canonicalFile.path + File.separator)) {
+            "Path traversal blocked: $relativePath"
+        }
+        if (!candidate.exists()) return candidate
+
+        val parent = candidate.parentFile ?: baseDir
+        val nameWithoutExt = candidate.nameWithoutExtension
+        val ext = candidate.extension
+        var counter = 1
+        while (true) {
+            val nextName = if (ext.isNotEmpty()) "${nameWithoutExt}_($counter).$ext" else "${nameWithoutExt}_($counter)"
+            val nextFile = File(parent, nextName)
+            if (!nextFile.exists()) return nextFile
+            counter++
         }
     }
 
@@ -67,6 +90,7 @@ class CloudRestoreManager(
                 require(password.isNotEmpty()) { "Enter your decryption password." }
 
                 val originalName = manifest.originalFileName.ifBlank { "${manifest.backupId}.zip" }
+                val libraryCategory = SavedMessagesLibraryCategory.fromId(manifest.libraryCategoryId)
                 val workDir = File(context.cacheDir, "cloud_restore/${manifest.backupId}").apply { mkdirs() }
                 val partsDir = File(workDir, "parts").apply { mkdirs() }
                 val mergedFile = File(workDir, originalName)
@@ -77,23 +101,50 @@ class CloudRestoreManager(
                         isRunning = true,
                         backupId = manifest.backupId,
                         originalFileName = originalName,
+                        libraryCategoryLabel = libraryCategory.displayTitle,
                         stage = CloudTransferStage.FINDING_BACKUP,
-                        operationLabel = "Finding & Verifying Backup Parts",
-                        phaseLabel = "Ordering ${manifest.parts.size} part(s) by metadata...",
+                        operationLabel = "Searching Saved Messages for ${manifest.backupId}",
+                        phaseLabel = "${libraryCategory.displayTitle} • Locating & ordering ${manifest.parts.size} part(s)...",
                         progressFraction = 0.03f
                     )
                 )
 
-                // Always sort strictly by metadata partIndex and verify completeness before downloading
-                val orderedParts = manifest.parts.sortedBy { it.partIndex }
+                // Search Saved Messages by BACKUP_ID to discover and verify all matching parts,
+                // guaranteeing different backups are never mixed.
+                val searchResponse = client.searchSavedMessagesByBackupId(
+                    backendBaseUrl = backendUrl,
+                    sessionToken = sessionToken,
+                    backupId = manifest.backupId
+                ).getOrNull()
+
+                val searchedPartsByIndex = searchResponse?.messages
+                    ?.filter { it.backupId == manifest.backupId && it.partNumber > 0 }
+                    ?.associateBy { it.partNumber }
+                    .orEmpty()
+
+                // Reconcile manifest parts with Saved Messages search metadata and sort strictly by partIndex
+                val orderedParts = manifest.parts
+                    .map { part ->
+                        val matchedMsg = searchedPartsByIndex[part.partIndex]
+                        if (matchedMsg != null && matchedMsg.fileId.isNotBlank()) {
+                            part.copy(
+                                telegramFileId = matchedMsg.fileId,
+                                telegramMessageId = if (matchedMsg.messageId > 0L) matchedMsg.messageId else part.telegramMessageId
+                            )
+                        } else {
+                            part
+                        }
+                    }
+                    .sortedBy { it.partIndex }
+
                 val expectedTotal = orderedParts.firstOrNull()?.totalParts ?: orderedParts.size
                 require(orderedParts.isNotEmpty()) { "Backup manifest contains zero parts." }
                 require(orderedParts.size == expectedTotal) {
-                    "Missing parts detected: found ${orderedParts.size} of $expectedTotal parts."
+                    "Missing parts in Saved Messages for ${manifest.backupId}: found ${orderedParts.size} of $expectedTotal parts."
                 }
                 orderedParts.forEachIndexed { idx, p ->
                     require(p.partIndex == idx + 1) { "Gap in backup parts at index ${idx + 1}" }
-                    require(p.telegramFileId.isNotBlank()) { "Part ${p.partIndex} is missing a Telegram file ID." }
+                    require(p.telegramFileId.isNotBlank()) { "Part ${p.partIndex} is missing a Saved Messages file ID." }
                 }
 
                 // Check free device space before downloading & merging
@@ -130,8 +181,9 @@ class CloudRestoreManager(
                                 isPaused = isPausedFlag.get(),
                                 backupId = manifest.backupId,
                                 originalFileName = originalName,
+                                libraryCategoryLabel = libraryCategory.displayTitle,
                                 stage = if (isPausedFlag.get()) CloudTransferStage.PAUSED else CloudTransferStage.DOWNLOADING_PARTS,
-                                operationLabel = "Downloading Part ${part.partIndex} of ${part.totalParts}",
+                                operationLabel = "Downloading Part ${part.partIndex} of ${part.totalParts} from Saved Messages",
                                 phaseLabel = "${part.fileName} • Verified per-part SHA-256",
                                 processedBytes = totalNow,
                                 totalBytes = totalEnc,
@@ -156,8 +208,9 @@ class CloudRestoreManager(
                         isRunning = true,
                         backupId = manifest.backupId,
                         originalFileName = originalName,
+                        libraryCategoryLabel = libraryCategory.displayTitle,
                         stage = CloudTransferStage.MERGING_FILES,
-                        operationLabel = "Merging & Decrypting $originalName",
+                        operationLabel = "Auto-Merging & Decrypting $originalName",
                         phaseLabel = "Streaming ${partFiles.size} part(s) cleanly...",
                         processedBytes = totalEnc,
                         totalBytes = totalEnc,
@@ -182,6 +235,7 @@ class CloudRestoreManager(
                             isRunning = true,
                             backupId = manifest.backupId,
                             originalFileName = originalName,
+                            libraryCategoryLabel = libraryCategory.displayTitle,
                             stage = CloudTransferStage.MERGING_FILES,
                             operationLabel = "Merging Part $partIdx of $totalParts",
                             phaseLabel = "Merging into $originalName...",
@@ -212,14 +266,34 @@ class CloudRestoreManager(
                 val pendingApks = mutableListOf<String>()
 
                 if (manifest.isRawSingleFile) {
-                    val destFile = File(restoredRoot, originalName).canonicalFile
-                    require(destFile.path.startsWith(restoredRoot.canonicalFile.path + File.separator)) {
-                        "Unsafe destination path"
-                    }
-                    mergedFile.copyTo(destFile, overwrite = true)
+                    val destFile = resolveNonOverwritingDestination(restoredRoot, originalName)
+                    destFile.parentFile?.mkdirs()
+                    mergedFile.copyTo(destFile, overwrite = false)
                     restoredItems += "${destFile.name} (${Formatters.formatBytes(destFile.length())})"
+                    if (destFile.extension.equals("apk", ignoreCase = true)) {
+                        pendingApks += destFile.absolutePath
+                    }
                 } else {
-                    val wantedPrefixes = selectedCategories.map { it.zipPrefix }
+                    val allowedPrefixes = CloudBackupCategory.entries
+                        .filter { it in selectedCategories }
+                        .map { it.zipPrefix }
+
+                    onProgress(
+                        CloudBackupProgressState(
+                            isRunning = true,
+                            backupId = manifest.backupId,
+                            originalFileName = originalName,
+                            libraryCategoryLabel = libraryCategory.displayTitle,
+                            stage = CloudTransferStage.EXTRACTING_ARCHIVE,
+                            operationLabel = "Extracting Verified Archive",
+                            phaseLabel = "Validating Zip-Slip safety & extracting files...",
+                            mergeProgress = 1f,
+                            extractProgress = 0.1f,
+                            checksumStatus = "Complete File SHA-256 Verified",
+                            progressFraction = 0.74f
+                        )
+                    )
+
                     val extractedFiles = BackupCryptoEngine.extractZipSafely(
                         zipFile = mergedFile,
                         targetDir = extractedDir,
@@ -227,29 +301,30 @@ class CloudRestoreManager(
                             if (specificEntryPaths != null) {
                                 entryName in specificEntryPaths
                             } else {
-                                wantedPrefixes.any { prefix -> entryName.startsWith(prefix) } ||
-                                    (entryName == "system/system_snapshot.json" && selectedCategories.any { it.group == CloudBackupCategoryGroup.SYSTEM_DEVICE })
-                            }
-                        },
-                        onFileExtracted = { count, entryName ->
-                            if (count % 5 == 0) {
-                                onProgress(
-                                    CloudBackupProgressState(
-                                        isRunning = true,
-                                        backupId = manifest.backupId,
-                                        originalFileName = originalName,
-                                        stage = CloudTransferStage.EXTRACTING_ARCHIVE,
-                                        operationLabel = "Extracting Archive",
-                                        phaseLabel = "Extracted $count file(s): ${entryName.substringAfterLast('/')}",
-                                        mergeProgress = 1f,
-                                        extractProgress = (count.toFloat() / manifest.itemCount.coerceAtLeast(1)).coerceIn(0f, 1f),
-                                        checksumStatus = "Complete File SHA-256 Verified",
-                                        progressFraction = 0.74f + (0.14f * (count.toFloat() / manifest.itemCount.coerceAtLeast(1)).coerceIn(0f, 1f))
-                                    )
-                                )
+                                allowedPrefixes.any { prefix ->
+                                    entryName.startsWith(prefix) ||
+                                        (prefix.startsWith("system/") && entryName == "system/system_snapshot.json")
+                                }
                             }
                         }
-                    )
+                    ) { count, entryName ->
+                        val eFrac = (count.toFloat() / manifest.entries.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onProgress(
+                            CloudBackupProgressState(
+                                isRunning = true,
+                                backupId = manifest.backupId,
+                                originalFileName = originalName,
+                                libraryCategoryLabel = libraryCategory.displayTitle,
+                                stage = CloudTransferStage.EXTRACTING_ARCHIVE,
+                                operationLabel = "Extracting Files ($count extracted)",
+                                phaseLabel = "Extracting $entryName...",
+                                mergeProgress = 1f,
+                                extractProgress = eFrac,
+                                checksumStatus = "SHA-256 Verified",
+                                progressFraction = 0.74f + (0.14f * eFrac)
+                            )
+                        )
+                    }
 
                     restoreExtractedCategories(
                         extractedDir = extractedDir,
@@ -261,29 +336,32 @@ class CloudRestoreManager(
                         partialItems = partialItems,
                         skippedPermissions = skippedPermissions,
                         failedItems = failedItems,
-                        pendingApks = pendingApks,
-                        onProgressUpdate = { idx, total ->
-                            onProgress(
-                                CloudBackupProgressState(
-                                    isRunning = true,
-                                    backupId = manifest.backupId,
-                                    originalFileName = originalName,
-                                    stage = CloudTransferStage.RESTORING_DATA,
-                                    operationLabel = "Restoring Verified Data",
-                                    phaseLabel = "Restored ${idx + 1}/$total item(s)",
-                                    mergeProgress = 1f,
-                                    extractProgress = 1f,
-                                    checksumStatus = "Archive SHA-256 Verified",
-                                    progressFraction = 0.88f + (0.10f * (idx + 1).toFloat() / total.coerceAtLeast(1))
-                                )
+                        pendingApks = pendingApks
+                    ) { idx, total ->
+                        val rFrac = (idx.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onProgress(
+                            CloudBackupProgressState(
+                                isRunning = true,
+                                backupId = manifest.backupId,
+                                originalFileName = originalName,
+                                libraryCategoryLabel = libraryCategory.displayTitle,
+                                stage = CloudTransferStage.RESTORING_DATA,
+                                operationLabel = "Restoring Data (${idx + 1}/$total)",
+                                phaseLabel = "Applying restored files & settings...",
+                                mergeProgress = 1f,
+                                extractProgress = 1f,
+                                checksumStatus = "SHA-256 Verified",
+                                progressFraction = 0.88f + (0.11f * rFrac)
                             )
-                        }
-                    )
+                        )
+                    }
                 }
 
+                workDir.deleteRecursively()
                 val report = RestoreReportSummary(
                     backupId = manifest.backupId,
                     originalFileName = originalName,
+                    libraryCategoryTitle = libraryCategory.displayTitle,
                     mergedFileVerified = true,
                     totalRequested = restoredItems.size + partialItems.size + skippedPermissions.size + failedItems.size,
                     restoredItems = restoredItems,
@@ -293,30 +371,31 @@ class CloudRestoreManager(
                     pendingApkPaths = pendingApks
                 )
 
-                dao.insertRestoreRun(
-                    CloudRestoreRunEntity(
-                        backupId = manifest.backupId,
-                        restoredCount = restoredItems.size,
-                        partialCount = partialItems.size,
-                        skippedPermissionCount = skippedPermissions.size,
-                        failedCount = failedItems.size,
-                        summaryText = "$originalName • Restored ${restoredItems.size} • Partial ${partialItems.size} • Missing Perm ${skippedPermissions.size}"
-                    )
-                )
-
-                workDir.deleteRecursively()
                 onProgress(
                     CloudBackupProgressState(
                         isRunning = false,
                         backupId = manifest.backupId,
                         originalFileName = originalName,
+                        libraryCategoryLabel = libraryCategory.displayTitle,
                         stage = CloudTransferStage.COMPLETED,
-                        operationLabel = "Restore Completed",
-                        phaseLabel = "Merged & verified $originalName (${restoredItems.size} restored)",
+                        operationLabel = "Merge & Restore Complete",
+                        phaseLabel = "Restored ${restoredItems.size} item(s) to Downloads/SwitchClone/Restored/${manifest.backupId}",
                         mergeProgress = 1f,
                         extractProgress = 1f,
-                        checksumStatus = "Verified SHA-256",
+                        checksumStatus = "Complete File SHA-256 Verified",
                         progressFraction = 1f
+                    )
+                )
+
+                dao.insertRestoreRun(
+                    CloudRestoreRunEntity(
+                        backupId = manifest.backupId,
+                        restoredAtMillis = System.currentTimeMillis(),
+                        restoredCount = restoredItems.size,
+                        partialCount = partialItems.size,
+                        skippedPermissionCount = skippedPermissions.size,
+                        failedCount = failedItems.size,
+                        summaryText = "Restored ${restoredItems.size} from ${libraryCategory.displayTitle}, partial ${partialItems.size}, skipped ${skippedPermissions.size}"
                     )
                 )
                 report
@@ -373,20 +452,18 @@ class CloudRestoreManager(
         }
         val smsFile = File(extractedDir, "comm/sms/sms.json")
         if (smsFile.exists() && CloudBackupCategory.SMS in selectedCategories) {
-            val savedSms = File(BackupEngine.getBackupRootDir(context), "Personal/sms_backup.json").apply {
-                parentFile?.mkdirs()
-            }
-            smsFile.copyTo(savedSms, overwrite = true)
-            skippedPermissions += "SMS messages saved locally to ${savedSms.name}; Android requires SwitchClone as default SMS app to write SMS directly."
+            val savedSms = resolveNonOverwritingDestination(restoredRoot, "comm/sms_backup.json")
+            savedSms.parentFile?.mkdirs()
+            smsFile.copyTo(savedSms, overwrite = false)
+            skippedPermissions += "SMS messages exported to ${savedSms.name}; Android requires SwitchClone as default SMS app to write SMS directly."
         }
 
         extractedFiles.forEachIndexed { idx, file ->
             val rel = file.relativeTo(extractedDir).path.replace('\\', '/')
             if (rel.startsWith("system/") || rel.startsWith("comm/")) return@forEachIndexed
-            val dest = File(restoredRoot, rel).canonicalFile
-            if (!dest.path.startsWith(restoredRoot.canonicalFile.path + File.separator)) return@forEachIndexed
+            val dest = resolveNonOverwritingDestination(restoredRoot, rel)
             dest.parentFile?.mkdirs()
-            file.copyTo(dest, overwrite = true)
+            file.copyTo(dest, overwrite = false)
 
             if (dest.extension.equals("apk", ignoreCase = true)) {
                 if (accessMode == BackupAccessMode.ROOT) {

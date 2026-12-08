@@ -357,18 +357,32 @@ class CloudBackupEngine(
                 }
                 sourceArchive.delete()
 
+                val primaryLibraryCategory = SavedMessagesLibraryCategory.resolveForBackup(
+                    selectedCategories = selectedCategories,
+                    rawFileName = if (isRawSingleFile) originalFileName else null
+                )
+                val includedLibraryCategories = SavedMessagesLibraryCategory.resolveIncludedLibraryCategories(
+                    selectedCategories = selectedCategories,
+                    primaryCategory = primaryLibraryCategory
+                )
+                val backupCreatedAt = System.currentTimeMillis()
+                val backupDateUtc = SavedMessagesCaptionFormatter.formatUtcDate(backupCreatedAt)
+                val sanitizedModel = Build.MODEL.replace(Regex("[^a-zA-Z0-9]"), "_").ifBlank { "Android" }
+                val deviceIdTag = "DEV_${sanitizedModel}_${Build.VERSION.SDK_INT}"
+
                 val existingPartsMap = dao.getPartsForBackup(backupId).associateBy { it.partIndex }
                 val totalEncBytes = encryptedParts.sumOf { it.sizeBytes }
                 var uploadedBytesOverall = 0L
                 val startMs = System.currentTimeMillis()
                 val uploadedDescriptors = mutableListOf<CloudPartDescriptor>()
-                val fileIdTag = "FILE_001"
+                val partWidth = maxOf(3, encryptedParts.size.toString().length)
 
                 for (part in encryptedParts) {
                     checkPauseAndCancel()
                     if (wifiOnly && !isWifiConnected()) {
                         error("Wi-Fi connection lost during Wi-Fi-Only upload. Tap Resume when reconnected.")
                     }
+                    val fileIdTag = "FILE_${part.partIndex.toString().padStart(partWidth, '0')}"
 
                     // Reuse already-uploaded checkpoint OR identical encrypted part SHA-256
                     val savedCheckpoint = existingPartsMap[part.partIndex]?.takeIf {
@@ -387,6 +401,9 @@ class CloudBackupEngine(
                             plainSizeBytes = part.plainSizeBytes,
                             encryptedSizeBytes = part.sizeBytes,
                             encryptedSha256 = part.encryptedSha256,
+                            categoryId = primaryLibraryCategory.id,
+                            backupDateUtc = backupDateUtc,
+                            deviceId = deviceIdTag,
                             status = "UPLOADED"
                         )
                         uploadedDescriptors += reused
@@ -394,16 +411,17 @@ class CloudBackupEngine(
                         continue
                     }
 
-                    val caption = formatPartCaption(
+                    val caption = SavedMessagesCaptionFormatter.formatPartCaption(
                         backupId = backupId,
+                        libraryCategory = primaryLibraryCategory,
                         originalFileName = originalFileName,
-                        fileId = fileIdTag,
-                        partIndex = part.partIndex,
+                        partNumber = part.partIndex,
                         totalParts = part.totalParts,
-                        backupType = backupModeLabel,
-                        status = "UPLOADED",
-                        sizeBytes = part.sizeBytes,
-                        checksumSha256 = part.encryptedSha256
+                        fileSizeBytes = part.sizeBytes,
+                        backupDateUtc = backupDateUtc,
+                        sha256Checksum = part.encryptedSha256,
+                        deviceId = deviceIdTag,
+                        backupMode = backupModeLabel
                     )
                     val partStartOffset = uploadedBytesOverall
 
@@ -424,9 +442,10 @@ class CloudBackupEngine(
                                 isPaused = isPausedFlag.get(),
                                 backupId = backupId,
                                 originalFileName = originalFileName,
+                                libraryCategoryLabel = primaryLibraryCategory.displayTitle,
                                 stage = if (isPausedFlag.get()) CloudTransferStage.PAUSED else CloudTransferStage.UPLOADING_PARTS,
-                                operationLabel = "Uploading Part ${part.partIndex} of ${part.totalParts}",
-                                phaseLabel = "${part.file.name} • Verified SHA-256",
+                                operationLabel = "Uploading Part ${part.partIndex} of ${part.totalParts} to Saved Messages",
+                                phaseLabel = "${primaryLibraryCategory.displayTitle} • ${part.file.name}",
                                 processedBytes = cumulative,
                                 totalBytes = totalEncBytes,
                                 currentPart = part.partIndex,
@@ -452,6 +471,9 @@ class CloudBackupEngine(
                         plainSizeBytes = part.plainSizeBytes,
                         encryptedSizeBytes = part.sizeBytes,
                         encryptedSha256 = part.encryptedSha256,
+                        categoryId = primaryLibraryCategory.id,
+                        backupDateUtc = backupDateUtc,
+                        deviceId = deviceIdTag,
                         status = "UPLOADED"
                     )
                     uploadedDescriptors += descriptor
@@ -477,7 +499,7 @@ class CloudBackupEngine(
                         CloudBackupRunEntity(
                             backupId = backupId,
                             originalFileName = originalFileName,
-                            createdAtMillis = System.currentTimeMillis(),
+                            createdAtMillis = backupCreatedAt,
                             backupMode = backupModeLabel,
                             categoriesCsv = selectedCategories.joinToString(",") { it.id },
                             itemCount = manifestEntries.size,
@@ -508,8 +530,9 @@ class CloudBackupEngine(
                         isRunning = true,
                         backupId = backupId,
                         originalFileName = originalFileName,
+                        libraryCategoryLabel = primaryLibraryCategory.displayTitle,
                         stage = CloudTransferStage.UPLOADING_MANIFEST,
-                        operationLabel = "Uploading Encrypted Manifest",
+                        operationLabel = "Uploading Encrypted Manifest to Saved Messages",
                         phaseLabel = "Finalizing metadata & verifying all ${uploadedDescriptors.size} parts...",
                         processedBytes = totalEncBytes,
                         totalBytes = totalEncBytes,
@@ -525,7 +548,11 @@ class CloudBackupEngine(
                     backupId = backupId,
                     originalFileName = originalFileName,
                     isRawSingleFile = isRawSingleFile,
-                    createdAtMillis = System.currentTimeMillis(),
+                    libraryCategoryId = primaryLibraryCategory.id,
+                    libraryCategories = includedLibraryCategories,
+                    deviceId = deviceIdTag,
+                    backupDateUtc = backupDateUtc,
+                    createdAtMillis = backupCreatedAt,
                     deviceManufacturer = Build.MANUFACTURER,
                     deviceModel = Build.MODEL,
                     androidVersion = Build.VERSION.RELEASE ?: "14",
@@ -552,14 +579,17 @@ class CloudBackupEngine(
                 val encManifestFile = File(workDir, "$backupId.manifest.scbak").apply {
                     writeBytes(encManifestBytes)
                 }
-                val manifestCaption = buildString {
-                    appendLine("BACKUP_ID: $backupId")
-                    appendLine("FILE_NAME: $originalFileName.manifest")
-                    appendLine("PARTS: ${uploadedDescriptors.size}/${uploadedDescriptors.size}")
-                    appendLine("TYPE: $backupModeLabel")
-                    appendLine("STATUS: VERIFIED")
-                    append("CHECKSUM: $plainSha256")
-                }
+                val manifestCaption = SavedMessagesCaptionFormatter.formatManifestCaption(
+                    backupId = backupId,
+                    libraryCategory = primaryLibraryCategory,
+                    originalFileName = originalFileName,
+                    totalParts = uploadedDescriptors.size,
+                    totalSizeBytes = totalEncBytes,
+                    backupDateUtc = backupDateUtc,
+                    sha256Checksum = plainSha256,
+                    deviceId = deviceIdTag,
+                    backupMode = backupModeLabel
+                )
                 val manifestUpload = client.uploadEncryptedFileWithRetry(
                     backendBaseUrl = backendUrl,
                     sessionToken = sessionToken,
@@ -616,9 +646,10 @@ class CloudBackupEngine(
                         isRunning = false,
                         backupId = backupId,
                         originalFileName = originalFileName,
+                        libraryCategoryLabel = primaryLibraryCategory.displayTitle,
                         stage = CloudTransferStage.COMPLETED,
-                        operationLabel = "Cloud Backup Complete",
-                        phaseLabel = "${manifest.parts.size} verified part(s) uploaded to Telegram",
+                        operationLabel = "Saved Messages Backup Complete",
+                        phaseLabel = "${manifest.parts.size} verified part(s) uploaded to ${primaryLibraryCategory.displayTitle}",
                         processedBytes = totalEncBytes,
                         totalBytes = totalEncBytes,
                         currentPart = manifest.parts.size,
