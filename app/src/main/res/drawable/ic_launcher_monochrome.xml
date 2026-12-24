@@ -4,12 +4,18 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
     <!--
-      Android 13+ Material You themed icon silhouette (single-color evenOdd cutout).
-      Strictly inside the 66dp safe zone.
+      Android 13+ Material You themed monochrome launcher icon.
+      Uses single-color evenOdd contours strictly within the 66dp adaptive safe zone.
+      Parity:
+        - Shield silhouette: filled (1)
+        - Cloud dome cutout: transparent (2)
+        - Upward-sync vault plane inside cloud: filled (3)
+        - Vault keyhole cutout below cloud: transparent (2)
     -->
     <path
         android:fillColor="#FF000000"
         android:fillType="evenOdd"
-        android:pathData="M54,29 L76,37.4 C77.6,38 78.6,39.5 78.6,41.2 L78.6,54.6 C78.6,68 68.2,76.1 55.2,80.2 C54.4,80.5 53.6,80.5 52.8,80.2 C39.8,76.1 29.4,68 29.4,54.6 L29.4,41.2 C29.4,39.5 30.4,38 32,37.4 Z M54,34.4 L35.9,41.3 C35.1,41.6 34.6,42.4 34.6,43.2 L34.6,54.3 C34.6,64.8 42.8,71.4 54,75.1 C65.2,71.4 73.4,64.8 73.4,54.3 L73.4,43.2 C73.4,42.4 72.9,41.6 72.1,41.3 Z M43.2,61.6 L65.2,61.6 C68.8,61.6 71.7,58.8 71.7,55.3 C71.7,52.2 69.5,49.6 66.5,49.1 C65.7,44.4 61.6,40.8 56.6,40.8 C52.4,40.8 48.7,43.4 47.2,47.2 C46.4,47 45.6,46.9 44.7,46.9 C40.5,46.9 37.1,50.2 37.1,54.3 C37.1,58.3 39.8,61.6 43.2,61.6 Z M54,45.6 L44.8,57.4 L51.2,55.6 L54,59.4 L56.8,55.6 L63.2,57.4 Z" />
+        android:pathData="M54,28 L74.4,35.6 C76.1,36.2 77.2,37.8 77.2,39.6 L77.2,52.6 C77.2,65.2 67.4,73.9 55.3,78.6 C54.5,78.9 53.5,78.9 52.7,78.6 C40.6,73.9 30.8,65.2 30.8,52.6 L30.8,39.6 C30.8,37.8 31.9,36.2 33.6,35.6 Z M42.9,59.8 L64.3,59.8 C67.2,59.8 69.5,57.5 69.5,54.6 C69.5,52.0 67.6,49.8 65.1,49.4 C64.4,45.2 60.8,42.0 56.4,42.0 C52.9,42.0 49.8,44.0 48.4,47.0 C47.7,46.8 46.9,46.7 46.1,46.7 C41.9,46.7 38.5,50.0 38.5,54.0 C38.5,57.2 40.4,59.8 42.9,59.8 Z M54,47.6 L60.8,56.6 L55.8,55.2 L54,58.2 L52.2,55.2 L47.2,56.6 Z M55.05,66.3 A2.0,2.0 0 1,0 52.95,66.3 L52.55,69.2 C52.48,69.75 52.91,70.2 53.46,70.2 L54.54,70.2 C55.09,70.2 55.52,69.75 55.45,69.2 Z" />
 </vector>

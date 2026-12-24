@@ -5,7 +5,8 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Deep midnight navy to indigo diagonal gradient -->
+
+    <!-- Clean Google-style luminous frost-white to soft sky-cyan diagonal gradient -->
     <path android:pathData="M0,0H108V108H0Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -14,24 +15,38 @@
                 android:startY="0"
                 android:endX="108"
                 android:endY="108">
-                <item android:offset="0.0" android:color="#FF0F172A" />
-                <item android:offset="0.55" android:color="#FF172554" />
-                <item android:offset="1.0" android:color="#FF1E3A8A" />
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="0.52" android:color="#FFF0F9FF" />
+                <item android:offset="1.0" android:color="#FFD6EEFF" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle electric-cyan radial aura centered behind the vault emblem -->
+    <!-- Subtle top-left cyan ambient glow for modern depth -->
     <path android:pathData="M0,0H108V108H0Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="radial"
-                android:centerX="54"
-                android:centerY="48"
-                android:gradientRadius="42">
-                <item android:offset="0.0" android:color="#3338BDF8" />
-                <item android:offset="0.6" android:color="#1138BDF8" />
-                <item android:offset="1.0" android:color="#0038BDF8" />
+                android:centerX="32"
+                android:centerY="28"
+                android:gradientRadius="64">
+                <item android:offset="0.0" android:color="#2E38BDF8" />
+                <item android:offset="0.6" android:color="#0E0EA5E9" />
+                <item android:offset="1.0" android:color="#000EA5E9" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle bottom-right royal blue radial tint -->
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="84"
+                android:centerY="84"
+                android:gradientRadius="56">
+                <item android:offset="0.0" android:color="#291A73E8" />
+                <item android:offset="1.0" android:color="#001A73E8" />
             </gradient>
         </aapt:attr>
     </path>
