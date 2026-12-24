@@ -2,38 +2,33 @@ name: Build & Publish TeleVault Release APK
 
 on:
   push:
-    tags:
-      - 'v*'
     branches:
       - main
       - master
+    tags:
+      - 'v*'
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: 'Optional release tag to publish (e.g. v2.0.0)'
-        required: false
-        default: 'v2.0.0'
 
 permissions:
   contents: write
 
 jobs:
   build-and-release:
-    name: Build Signed TeleVault APK & Attach to Release
+    name: Build Signed TeleVault APK & Publish Release
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout TeleVault Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Setup Gradle Cache
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Prepare Release & Debug Keystores
         env:
@@ -86,75 +81,54 @@ jobs:
       - name: Run Unit Tests
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --tests "com.televault.aakif.BackupCryptoAndThemeTest"
+          ./gradlew :app:testDebugUnitTest
 
-      - name: Assemble Release & Debug APKs
+      - name: Assemble Release APK
         run: |
-          ./gradlew :app:assembleRelease :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Package Release Assets & SHA-256 Checksums
-        id: package_assets
+      - name: Detect Version & Package APK
+        id: package_apk
         run: |
           set -e
-          mkdir -p release-assets
-          RAW_TAG="${GITHUB_REF_NAME}"
-          if [[ "$RAW_TAG" != v* ]]; then
-            RAW_TAG="${{ github.event.inputs.release_tag || 'v2.0.0' }}"
+          VERSION_NAME=""
+          if [ -f "app/build.gradle.kts" ]; then
+            VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          elif [ -f "app/build.gradle" ]; then
+            VERSION_NAME=$(grep -E 'versionName\s+' app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
           fi
-          echo "tag_name=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          VERSION_NAME="${VERSION_NAME:-1.0}"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
 
-          RELEASE_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          DEBUG_APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-
-          if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
-            echo "ERROR: Release APK was not generated!"
+          APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1 || true)
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            APK_SRC=$(find app/build/outputs/apk -name "*.apk" | head -n 1 || true)
+          fi
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "ERROR: No built APK found in app/build/outputs/apk/"
             exit 1
           fi
 
-          cp "$RELEASE_APK" "release-assets/TeleVault-${RAW_TAG}.apk"
-          cp "$RELEASE_APK" "release-assets/TeleVault-latest.apk"
-          if [ -n "$DEBUG_APK" ] && [ -f "$DEBUG_APK" ]; then
-            cp "$DEBUG_APK" "release-assets/TeleVault-${RAW_TAG}-debug.apk"
-          fi
+          OUT_APK="TeleVault-v${VERSION_NAME}.apk"
+          cp "$APK_SRC" "$OUT_APK"
+          ls -lh "$OUT_APK"
+          echo "apk_file=${OUT_APK}" >> "$GITHUB_OUTPUT"
 
-          cd release-assets
-          sha256sum *.apk > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: Upload APK Artifacts to GitHub Actions Run
-        uses: actions/upload-artifact@v4
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v7
         with:
-          name: TeleVault-${{ steps.package_assets.outputs.tag_name }}-apk
-          path: |
-            release-assets/*.apk
-            release-assets/SHA256SUMS.txt
+          name: TeleVault-v${{ steps.package_apk.outputs.version_name }}
+          path: ${{ steps.package_apk.outputs.apk_file }}
           if-no-files-found: error
 
-      - name: Publish APK to GitHub Releases on Version Tag or Manual Dispatch
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
+      - name: Publish Signed APK to GitHub Releases
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.package_assets.outputs.tag_name }}
-          name: "TeleVault ${{ steps.package_assets.outputs.tag_name }} — Developed by: AAKIF"
+          tag_name: v${{ steps.package_apk.outputs.version_name }}
+          name: TeleVault v${{ steps.package_apk.outputs.version_name }}
+          make_latest: true
           generate_release_notes: true
-          body: |
-            ## TeleVault ${{ steps.package_assets.outputs.tag_name }}
-            **Developed by: AAKIF** (`@princemdaakif`)
-
-            ### Highlights
-            - **Google Drive-Style Cloud Vault**: Browse, search, sort, filter, preview, and restore encrypted backups stored inside your personal Telegram Saved Messages.
-            - **End-to-End Local Encryption**: All snapshots, files, and manifests are encrypted locally with AES-256-GCM before upload and verified with SHA-256 checksums on restore.
-            - **Automatic Large-File Splitting & Merging**: Splits large archives into verified chunks (`16 MB`, `32 MB`, `128 MB`, `512 MB`) and reassembles them automatically.
-            - **Shizuku / ADB System Settings & APK Backup**: Selective system settings restore with safety denylist, split-APK support, and VCF + JSON contacts backup.
-
-            ### Installation
-            1. Download **`TeleVault-${{ steps.package_assets.outputs.tag_name }}.apk`** (or **`TeleVault-latest.apk`**) below.
-            2. Optionally verify the SHA-256 digest against `SHA256SUMS.txt`.
-            3. Open the APK on your Android device (Android 7.0+ / API 24+) and install.
-          files: |
-            release-assets/TeleVault-${{ steps.package_assets.outputs.tag_name }}.apk
-            release-assets/TeleVault-latest.apk
-            release-assets/TeleVault-${{ steps.package_assets.outputs.tag_name }}-debug.apk
-            release-assets/SHA256SUMS.txt
+          files: ${{ steps.package_apk.outputs.apk_file }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

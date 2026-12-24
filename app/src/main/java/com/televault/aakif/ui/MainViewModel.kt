@@ -64,6 +64,8 @@ import com.televault.aakif.ui.screens.ActiveMediaViewer
 import com.televault.aakif.ui.screens.AudioPlayerState
 import com.televault.aakif.ui.screens.LocalStorageItem
 import com.televault.aakif.ui.screens.PhotoViewerItem
+import com.televault.aakif.util.AppUpdateInfo
+import com.televault.aakif.util.UpdateChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -248,6 +250,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiNotice = MutableStateFlow<String?>(null)
     val uiNotice: StateFlow<String?> = _uiNotice.asStateFlow()
 
+    private val _appUpdateInfo = MutableStateFlow<AppUpdateInfo?>(null)
+    val appUpdateInfo: StateFlow<AppUpdateInfo?> = _appUpdateInfo.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
     val cloudStorageUsedBytes: StateFlow<Long> = combine(
         _remoteBackups, cloudBackupRuns, settings
     ) { remote, runs, s ->
@@ -349,6 +357,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateHideSensitivePreviews(hide: Boolean) { viewModelScope.launch { settingsRepo.setHideSensitivePreviews(hide) } }
     fun updateAutoVerifySha256(enabled: Boolean) { viewModelScope.launch { settingsRepo.setAutoVerifySha256(enabled) } }
     fun updateParallelThreads(count: Int) { viewModelScope.launch { settingsRepo.setParallelThreads(count) } }
+    fun updateSmooth120HzEnabled(enabled: Boolean) { viewModelScope.launch { settingsRepo.setSmooth120HzEnabled(enabled) } }
+    fun updateSilentAppRestoreEnabled(enabled: Boolean) { viewModelScope.launch { settingsRepo.setSilentAppRestoreEnabled(enabled) } }
+
+    fun checkForAppUpdates() {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            val res = UpdateChecker.checkForUpdates()
+            _isCheckingUpdate.value = false
+            res.onSuccess { info ->
+                _appUpdateInfo.value = info
+            }.onFailure { err ->
+                _uiNotice.value = err.message ?: "Unable to check for updates"
+            }
+        }
+    }
+
+    fun clearAppUpdateInfo() { _appUpdateInfo.value = null }
 
     fun updateCloudSchedule(mode: BackupScheduleMode) {
         viewModelScope.launch {
@@ -589,7 +615,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            if (backupAccessMode.value != BackupAccessMode.STANDARD_NON_ROOT) {
+            if (settings.value.silentAppRestoreEnabled && backupAccessMode.value != BackupAccessMode.STANDARD_NON_ROOT) {
                 val (ok, _) = BackupEngine.installApkSetSilently(listOf(f), backupAccessMode.value)
                 if (ok) {
                     _uiNotice.value = "Installed ${f.name} silently"
@@ -798,6 +824,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleCloudCategory(category: CloudBackupCategory) {
         val set = _selectedCloudCategories.value.toMutableSet()
         if (!set.add(category)) set.remove(category)
+        _selectedCloudCategories.value = set
+    }
+
+    fun toggleCloudCategoryGroup(categories: List<CloudBackupCategory>, enabled: Boolean) {
+        val set = _selectedCloudCategories.value.toMutableSet()
+        if (enabled) set.addAll(categories) else set.removeAll(categories.toSet())
         _selectedCloudCategories.value = set
     }
 

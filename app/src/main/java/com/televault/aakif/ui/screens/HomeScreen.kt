@@ -1,12 +1,15 @@
 package com.televault.aakif.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,19 +28,13 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudUpload
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,261 +42,150 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.televault.aakif.backup.BackupAccessMode
+import coil.compose.AsyncImage
 import com.televault.aakif.backup.CloudBackupProgressState
-import com.televault.aakif.backup.ShizukuEngineStatus
-import com.televault.aakif.data.local.CloudBackupRunEntity
-import com.televault.aakif.data.local.CloudRestoreRunEntity
+import com.televault.aakif.data.local.CloudVaultEntryEntity
+import com.televault.aakif.data.local.GalleryMediaEntity
 import com.televault.aakif.data.model.PhotoBackupSchedule
-import com.televault.aakif.data.model.ThemeMode
 import com.televault.aakif.ui.components.CloudLiveProgressBanner
-import com.televault.aakif.ui.components.DriveEmptyState
-import com.televault.aakif.ui.components.SectionHeading
-import com.televault.aakif.ui.components.TactileCard
-import com.televault.aakif.ui.components.TactileStampPill
-import com.televault.aakif.ui.theme.AmberBadge
-import com.televault.aakif.ui.theme.LocalAppDesignTokens
+import com.televault.aakif.ui.components.GoogleSearchAvatarTopBar
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private data class RecentActivityEntry(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val badge: String,
-    val isRestore: Boolean,
-    val isSuccess: Boolean,
-    val timestampMillis: Long
-)
-
+/**
+ * Clean, spacious Google Drive & Google One style Home screen:
+ * - Rounded pill search bar with Profile Avatar
+ * - Single status card (Backup Up to Date / Daily Auto-Backup active) + one-tap "Back Up Now" pill button
+ * - Recent Photos strip + Recent Files list (zero technical jargon)
+ */
 @Composable
 fun HomeScreen(
-    deviceName: String,
     telegramLinked: Boolean,
     telegramChatLabel: String,
-    shizukuStatus: ShizukuEngineStatus,
+    searchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
+    onAvatarClick: () -> Unit = {},
     cloudStorageUsedBytes: Long,
     lastBackupTimestampMillis: Long,
-    lastBackupSummary: String,
-    backupRuns: List<CloudBackupRunEntity>,
-    restoreRuns: List<CloudRestoreRunEntity>,
-    cloudProgress: CloudBackupProgressState,
-    themeMode: ThemeMode,
-    missingCorePermissionsCount: Int,
     photoBackupSchedule: PhotoBackupSchedule = PhotoBackupSchedule.OFF,
+    recentPhotos: List<GalleryMediaEntity> = emptyList(),
+    recentFiles: List<CloudVaultEntryEntity> = emptyList(),
+    cloudProgress: CloudBackupProgressState,
     onBackUpNowClick: () -> Unit,
-    onOpenDriveClick: () -> Unit,
-    onOpenPhotosClick: () -> Unit = {},
-    onOpenBackupsClick: () -> Unit,
+    onOpenPhotosClick: () -> Unit,
+    onOpenFilesClick: () -> Unit,
+    onOpenPhotoItem: (GalleryMediaEntity) -> Unit = {},
+    onOpenFileItem: (CloudVaultEntryEntity) -> Unit = {},
     onConnectTelegramClick: () -> Unit,
-    onOpenPermissionsClick: () -> Unit,
-    onToggleThemeQuick: () -> Unit,
     onTogglePauseCloud: () -> Unit,
     onCancelCloud: () -> Unit
 ) {
-    val tokens = LocalAppDesignTokens.current
-    val accessMode = shizukuStatus.activeMode
-
     val lastBackupText = remember(lastBackupTimestampMillis) {
         if (lastBackupTimestampMillis > 0L) {
             SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(lastBackupTimestampMillis))
         } else {
-            "Never backed up"
+            "Not backed up yet"
         }
     }
 
-    val recentActivity = remember(backupRuns, restoreRuns) {
-        val b = backupRuns.map {
-            RecentActivityEntry(
-                id = "b_${it.backupId}",
-                title = it.originalFileName.ifBlank { it.backupId },
-                subtitle = "${it.itemCount} item(s) • ${Formatters.formatBytes(it.encryptedSizeBytes)}",
-                badge = if (it.status == "COMPLETED") "Backed up" else it.status,
-                isRestore = false,
-                isSuccess = it.status == "COMPLETED",
-                timestampMillis = it.createdAtMillis
-            )
-        }
-        val r = restoreRuns.map {
-            RecentActivityEntry(
-                id = "r_${it.id}",
-                title = "Restored ${it.backupId}",
-                subtitle = it.summaryText,
-                badge = "Restored",
-                isRestore = true,
-                isSuccess = it.failedCount == 0,
-                timestampMillis = it.restoredAtMillis
-            )
-        }
-        (b + r).sortedByDescending { it.timestampMillis }.take(10)
+    val filteredFiles = remember(recentFiles, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) recentFiles.take(8)
+        else recentFiles.filter { it.originalFileName.contains(q, ignoreCase = true) }.take(20)
     }
 
     Box(
+        contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentAlignment = Alignment.TopCenter
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
     ) {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(horizontal = tokens.horizontalPadding, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Google Drive-style clean top header
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "TeleVault",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "$deviceName • Unlimited Telegram Cloud",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleThemeQuick,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("home_theme_quick_button")
-                    ) {
-                        Icon(
-                            imageVector = if (themeMode == ThemeMode.DARK || themeMode == ThemeMode.AMOLED) {
-                                Icons.Rounded.LightMode
-                            } else {
-                                Icons.Rounded.DarkMode
-                            },
-                            contentDescription = "Switch Theme"
-                        )
-                    }
-                }
-            }
+            Spacer(Modifier.height(10.dp))
+            GoogleSearchAvatarTopBar(
+                searchQuery = searchQuery,
+                onSearchQueryChange = onSearchQueryChange,
+                telegramLinked = telegramLinked,
+                accountLabel = telegramChatLabel,
+                onAvatarClick = onAvatarClick
+            )
 
-            // Live Cloud Status Hero Card
-            item {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = Color.Transparent,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Brush.linearGradient(listOf(tokens.accentStart, tokens.accentEnd)))
-                            .padding(20.dp)
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                // Clean Status Card (Zero jargon)
+                item(key = "home_status_card") {
+                    Surface(
+                        shape = RoundedCornerShape(26.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.padding(20.dp)
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(46.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.20f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = if (telegramLinked) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(24.dp)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (telegramLinked) MintSuccess.copy(alpha = 0.16f)
+                                            else MaterialTheme.colorScheme.surface
                                         )
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    Column {
-                                        Text(
-                                            text = if (telegramLinked) "Saved Messages Connected" else "Connect Telegram Cloud",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White
-                                        )
-                                        Text(
-                                            text = if (telegramLinked) telegramChatLabel else "Sign in with phone + OTP (no API keys)",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.88f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = Color.White.copy(alpha = 0.22f)
                                 ) {
-                                    Text(
-                                        text = accessMode.badge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    Icon(
+                                        imageVector = if (telegramLinked) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                        contentDescription = null,
+                                        tint = if (telegramLinked) MintSuccess else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(26.dp)
                                     )
                                 }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column {
+                                Spacer(Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Encrypted Cloud Used",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.80f)
-                                    )
-                                    Text(
-                                        text = Formatters.formatBytes(cloudStorageUsedBytes),
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = "Unlimited via Telegram",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.90f)
-                                    )
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = "Last Backup",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.80f)
-                                    )
-                                    Text(
-                                        text = lastBackupText,
+                                        text = when {
+                                            !telegramLinked -> "Connect Telegram"
+                                            lastBackupTimestampMillis > 0L -> "Backup Up to Date"
+                                            else -> "Ready to Back Up"
+                                        },
                                         style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
+                                        fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = lastBackupSummary.ifBlank { "AES-256-GCM encrypted" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.90f),
+                                        text = buildString {
+                                            if (!telegramLinked) {
+                                                append("Sign in for unlimited cloud storage")
+                                            } else {
+                                                append(lastBackupText)
+                                                if (photoBackupSchedule != PhotoBackupSchedule.OFF) {
+                                                    append(" • Daily Auto-Backup active")
+                                                }
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -306,18 +193,26 @@ fun HomeScreen(
                             }
 
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
+                                Column {
+                                    Text(
+                                        text = if (telegramLinked) Formatters.formatBytes(cloudStorageUsedBytes) else "Unlimited",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Unlimited via Telegram",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Button(
                                     onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color.White,
-                                        contentColor = tokens.accentStart
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
-                                        .weight(1f)
                                         .height(48.dp)
                                         .testTag("home_backup_now_button")
                                 ) {
@@ -332,236 +227,199 @@ fun HomeScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                                OutlinedButton(
-                                    onClick = onOpenDriveClick,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                            }
+                        }
+                    }
+                }
+
+                if (cloudProgress.isRunning) {
+                    item(key = "home_progress") {
+                        CloudLiveProgressBanner(
+                            state = cloudProgress,
+                            onTogglePause = onTogglePauseCloud,
+                            onCancel = onCancelCloud
+                        )
+                    }
+                }
+
+                // Recent Photos Strip
+                if (recentPhotos.isNotEmpty() && searchQuery.isBlank()) {
+                    item(key = "home_recent_photos_hdr") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Recent Photos",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "See all",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onOpenPhotosClick)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    item(key = "home_recent_photos_strip") {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(recentPhotos.take(12), key = { it.mediaKey }) { item ->
+                                val model: Any = when {
+                                    item.thumbnailPath.isNotBlank() && File(item.thumbnailPath).exists() -> File(item.thumbnailPath)
+                                    item.localUri.isNotBlank() -> Uri.parse(item.localUri)
+                                    else -> ""
+                                }
+                                Box(
                                     modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("home_open_drive_button")
+                                        .size(92.dp)
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .clickable { onOpenPhotoItem(item) }
                                 ) {
-                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Files")
+                                    if (model != "") {
+                                        AsyncImage(
+                                            model = model,
+                                            contentDescription = item.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    if (item.isVideo) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "Video",
+                                            tint = Color.White,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(6.dp)
+                                                .size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // Daily Photo Auto-Backup Status Pill
-            item {
-                TactileCard(
-                    onClick = onOpenPhotosClick,
-                    modifier = Modifier.testTag("home_daily_photo_backup_card")
-                ) {
+                // Recent Files Section
+                item(key = "home_recent_files_hdr") {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (searchQuery.isBlank()) "Recent Files" else "Search Results",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (searchQuery.isBlank()) {
                             Text(
-                                text = "Daily Photo Auto-Backup",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = if (photoBackupSchedule == PhotoBackupSchedule.OFF) {
-                                    "Tap to open Photos timeline & enable daily sync"
-                                } else {
-                                    "Active: ${photoBackupSchedule.label} • SHA-256 dedup enabled"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "Open Files",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onOpenFilesClick)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
-                        TactileStampPill(
-                            text = if (photoBackupSchedule == PhotoBackupSchedule.OFF) "Off" else photoBackupSchedule.label,
-                            backgroundColor = if (photoBackupSchedule == PhotoBackupSchedule.OFF) {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            } else MintSuccess.copy(alpha = 0.14f),
-                            contentColor = if (photoBackupSchedule == PhotoBackupSchedule.OFF) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else MintSuccess
-                        )
                     }
                 }
-            }
 
-            if (cloudProgress.isRunning) {
-                item {
-                    CloudLiveProgressBanner(
-                        state = cloudProgress,
-                        onTogglePause = onTogglePauseCloud,
-                        onCancel = onCancelCloud
-                    )
-                }
-            }
-
-            if (missingCorePermissionsCount > 0) {
-                item {
-                    TactileCard(
-                        onClick = onOpenPermissionsClick,
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                        modifier = Modifier.testTag("home_permissions_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                if (filteredFiles.isEmpty()) {
+                    item(key = "home_empty_files") {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "$missingCorePermissionsCount core permission(s) pending",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Backup,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(40.dp)
                                 )
                                 Text(
-                                    "Tap to review Storage, Contacts & System Settings access",
+                                    text = if (searchQuery.isBlank()) "Your recent files will appear here" else "No matching files found",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Back up your device or upload a file from the Files tab.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                     }
-                }
-            }
-
-            // Engine & Encryption Snapshot Row
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    TactileCard(
-                        onClick = onOpenBackupsClick,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = "Backup Engine",
-                                tint = if (accessMode == BackupAccessMode.STANDARD_NON_ROOT) AmberBadge else MintSuccess,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(accessMode.badge, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = shizukuStatus.summaryLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    TactileCard(
-                        onClick = onOpenDriveClick,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.VerifiedUser,
-                                contentDescription = "Encryption",
-                                tint = MintSuccess,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text("AES-256-GCM", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = "Local encryption • SHA-256 verified parts",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Recent Activity / Snapshots Feed
-            item {
-                SectionHeading(
-                    title = "Recent Activity",
-                    trailingText = "${recentActivity.size} event(s)"
-                )
-            }
-
-            if (recentActivity.isEmpty()) {
-                item {
-                    DriveEmptyState(
-                        title = "No cloud snapshots yet",
-                        subtitle = "Tap Back Up Now to create your first AES-256-GCM encrypted snapshot in Telegram Saved Messages.",
-                        icon = Icons.Rounded.Backup,
-                        actionLabel = if (telegramLinked) "Back Up Now" else "Connect Telegram",
-                        onActionClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick
-                    )
-                }
-            } else {
-                items(recentActivity, key = { it.id }) { entry ->
-                    TactileCard(onClick = onOpenDriveClick) {
-                        Row(
+                } else {
+                    items(filteredFiles, key = { it.backupId }) { entry ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 1.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onOpenFileItem(entry) }
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (entry.isRestore) MaterialTheme.colorScheme.secondaryContainer
-                                        else MintSuccess.copy(alpha = 0.14f)
-                                    ),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (entry.isRestore) Icons.Rounded.Restore else Icons.Rounded.CloudDone,
-                                    contentDescription = entry.badge,
-                                    tint = if (entry.isRestore) MaterialTheme.colorScheme.primary else MintSuccess,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                                ) {
+                                    val icon = when {
+                                        entry.mimeType.startsWith("image/") -> Icons.Rounded.Image
+                                        entry.mimeType.startsWith("video/") -> Icons.Rounded.VideoFile
+                                        else -> Icons.Rounded.Description
+                                    }
+                                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.originalFileName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${Formatters.formatBytes(entry.totalPlainSizeBytes)} • ${Formatters.formatTimestamp(entry.dateModifiedMillis)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = entry.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = entry.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            TactileStampPill(
-                                text = entry.badge,
-                                backgroundColor = if (entry.isSuccess) MintSuccess.copy(alpha = 0.14f) else MaterialTheme.colorScheme.errorContainer,
-                                contentColor = if (entry.isSuccess) MintSuccess else MaterialTheme.colorScheme.onErrorContainer
-                            )
                         }
                     }
                 }
-            }
 
-            item { Spacer(Modifier.height(12.dp)) }
+                item(key = "home_spacer") { Spacer(Modifier.height(12.dp)) }
+            }
         }
     }
 }

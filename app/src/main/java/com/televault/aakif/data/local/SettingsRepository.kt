@@ -77,7 +77,9 @@ data class AppSettings(
     val photoBackupFoldersCsv: String = "Camera,Screenshots,Pictures,Movies",
     val lastPhotoSyncMillis: Long = 0L,
     val cacheLimitPreset: CacheLimitPreset = CacheLimitPreset.MB_500,
-    val parallelDownloadStreams: Int = 3
+    val parallelDownloadStreams: Int = 3,
+    val smooth120HzEnabled: Boolean = true,
+    val silentAppRestoreEnabled: Boolean = true
 ) {
     val hasEncryptionPasswordConfigured: Boolean
         get() = backupPasswordVerifierHex.isNotBlank()
@@ -136,6 +138,8 @@ class SettingsRepository(private val context: Context) {
         val LAST_PHOTO_SYNC_MS = longPreferencesKey("last_photo_sync_ms")
         val CACHE_LIMIT_PRESET = stringPreferencesKey("cache_limit_preset")
         val PARALLEL_DOWNLOAD_STREAMS = intPreferencesKey("parallel_download_streams")
+        val SMOOTH_120HZ = booleanPreferencesKey("smooth_120hz_enabled")
+        val SILENT_APP_RESTORE = booleanPreferencesKey("silent_app_restore_enabled")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -209,7 +213,9 @@ class SettingsRepository(private val context: Context) {
             photoBackupFoldersCsv = prefs[Keys.PHOTO_BACKUP_FOLDERS_CSV] ?: "Camera,Screenshots,Pictures,Movies",
             lastPhotoSyncMillis = prefs[Keys.LAST_PHOTO_SYNC_MS] ?: 0L,
             cacheLimitPreset = cacheLimit,
-            parallelDownloadStreams = (prefs[Keys.PARALLEL_DOWNLOAD_STREAMS] ?: 3).coerceIn(2, 4)
+            parallelDownloadStreams = (prefs[Keys.PARALLEL_DOWNLOAD_STREAMS] ?: 3).coerceIn(2, 4),
+            smooth120HzEnabled = prefs[Keys.SMOOTH_120HZ] ?: true,
+            silentAppRestoreEnabled = prefs[Keys.SILENT_APP_RESTORE] ?: true
         )
     }
 
@@ -343,6 +349,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setParallelDownloadStreams(streams: Int) {
         context.dataStore.edit { it[Keys.PARALLEL_DOWNLOAD_STREAMS] = streams.coerceIn(2, 4) }
+    }
+
+    suspend fun setSmooth120HzEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SMOOTH_120HZ] = enabled }
+    }
+
+    suspend fun setSilentAppRestoreEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SILENT_APP_RESTORE] = enabled }
     }
 
     suspend fun saveBackupPasswordVerifier(password: CharArray, sealedSchedulePass: String = "") {

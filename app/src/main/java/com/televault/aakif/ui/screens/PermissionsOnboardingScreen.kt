@@ -3,16 +3,11 @@ package com.televault.aakif.ui.screens
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,382 +19,191 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Contacts
-import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PermMedia
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.SettingsApplications
-import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.televault.aakif.permissions.PermissionCategory
-import com.televault.aakif.permissions.PermissionGroupId
+import com.televault.aakif.backup.BackupAccessMode
+import com.televault.aakif.backup.ShizukuEngineStatus
+import com.televault.aakif.backup.TelegramMtprotoAuthStage
+import com.televault.aakif.backup.TelegramMtprotoAuthUiState
 import com.televault.aakif.permissions.PermissionItemUi
 import com.televault.aakif.permissions.PermissionManager
-import com.televault.aakif.ui.components.SectionHeading
-import com.televault.aakif.ui.components.TactileCard
-import com.televault.aakif.ui.components.TactileHeaderBar
-import com.televault.aakif.ui.components.TactileStampPill
-import com.televault.aakif.ui.theme.AmberBadge
-import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
-import kotlin.math.roundToInt
 
+/**
+ * Simple, welcoming Google-style 2-step first-launch onboarding:
+ *   Step 1: Connect Telegram account (Phone -> Verification Code -> 2FA if enabled)
+ *   Step 2: Quick Permissions Checklist (Media, Notifications, Battery, Optional Shizuku)
+ */
 @Composable
 fun PermissionsOnboardingScreen(
     permissions: List<PermissionItemUi>,
+    telegramLinked: Boolean = false,
+    authState: TelegramMtprotoAuthUiState = TelegramMtprotoAuthUiState(),
+    shizukuStatus: ShizukuEngineStatus = ShizukuEngineStatus(),
+    startAtPermissionsStep: Boolean = false,
+    onSendCode: (phone: String) -> Unit = {},
+    onVerifyOtp: (otp: String) -> Unit = {},
+    onVerify2fa: (pw2fa: String) -> Unit = {},
+    onResetAuth: () -> Unit = {},
     onRefreshPermissions: () -> Unit,
+    onRecheckShizuku: () -> Unit = {},
     onContinueToHome: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val tokens = LocalAppDesignTokens.current
-    var walkedSpecialPermissions by remember { mutableStateOf(false) }
+    var step by remember(startAtPermissionsStep) {
+        mutableIntStateOf(if (startAtPermissionsStep || telegramLinked) 2 else 1)
+    }
+
+    LaunchedEffect(telegramLinked) {
+        if (telegramLinked && step == 1) step = 2
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 onRefreshPermissions()
+                onRecheckShizuku()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val launchNextPendingSpecialPermission: () -> Unit = {
-        when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionManager.isAllFilesAccessGranted(context) ->
-                runCatching { context.startActivity(PermissionManager.buildAllFilesAccessIntent(context)) }
-            !PermissionManager.isWriteSettingsGranted(context) ->
-                runCatching { context.startActivity(PermissionManager.buildWriteSettingsIntent(context)) }
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !PermissionManager.isInstallUnknownAppsGranted(context) ->
-                runCatching { context.startActivity(PermissionManager.buildInstallUnknownAppsIntent(context)) }
-            !PermissionManager.isBatteryOptimizationIgnored(context) ->
-                runCatching { context.startActivity(PermissionManager.buildBatteryOptimizationIntent(context)) }
-        }
-    }
+    val runtimePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { onRefreshPermissions() }
 
-    val multiPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
+    val mediaGranted = PermissionManager.isMediaStorageGranted(context)
+    val notificationsGranted = PermissionManager.isNotificationsGranted(context)
+    val batteryUnrestricted = PermissionManager.isBatteryOptimizationIgnored(context)
+    val shizukuConnected = shizukuStatus.activeMode != BackupAccessMode.STANDARD_NON_ROOT
+
+    Box(
+        contentAlignment = Alignment.TopCenter,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        onRefreshPermissions()
-        if (!walkedSpecialPermissions) {
-            walkedSpecialPermissions = true
-            launchNextPendingSpecialPermission()
-        }
-    }
-
-    val handleSinglePermissionRequest: (PermissionItemUi) -> Unit = { item ->
-        when (item.id) {
-            PermissionGroupId.ALL_FILES_ACCESS ->
-                runCatching { context.startActivity(PermissionManager.buildAllFilesAccessIntent(context)) }
-            PermissionGroupId.WRITE_SYSTEM_SETTINGS ->
-                runCatching { context.startActivity(PermissionManager.buildWriteSettingsIntent(context)) }
-            PermissionGroupId.INSTALL_PACKAGES ->
-                runCatching { context.startActivity(PermissionManager.buildInstallUnknownAppsIntent(context)) }
-            PermissionGroupId.BATTERY_OPTIMIZATION ->
-                runCatching { context.startActivity(PermissionManager.buildBatteryOptimizationIntent(context)) }
-            else -> multiPermissionLauncher.launch(PermissionManager.runtimePermissionsForDevice().toTypedArray())
-        }
-    }
-
-    val grantedCount = permissions.count { it.isGranted }
-    val totalCount = permissions.size.coerceAtLeast(1)
-    val coreItems = remember(permissions) { permissions.filter { it.isRequiredForCore } }
-    val optionalItems = remember(permissions) { permissions.filterNot { it.isRequiredForCore } }
-    val coreGrantedCount = coreItems.count { it.isGranted }
-    val allCoreGranted = coreItems.all { it.isGranted }
-    val allPermissionsGranted = permissions.isNotEmpty() && grantedCount == permissions.size
-
-    val rawProgress = grantedCount.toFloat() / totalCount.toFloat()
-    val animatedProgress by animateFloatAsState(
-        targetValue = rawProgress.coerceIn(0f, 1f),
-        animationSpec = if (tokens.animationsEnabled) spring(stiffness = 380f, dampingRatio = 0.82f) else tween(0),
-        label = "permissionProgress"
-    )
-    val progressPercent = (rawProgress * 100f).roundToInt().coerceIn(0, 100)
-
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 4.dp,
-                shadowElevation = 6.dp
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 720.dp)
-                            .padding(horizontal = tokens.horizontalPadding, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                if (allPermissionsGranted) {
-                                    onRefreshPermissions()
-                                } else {
-                                    walkedSpecialPermissions = false
-                                    val runtimeGranted = PermissionManager.isMediaStorageGranted(context) &&
-                                        PermissionManager.isBackupCommDataGranted(context) &&
-                                        PermissionManager.isNotificationsGranted(context)
-                                    if (runtimeGranted) {
-                                        launchNextPendingSpecialPermission()
-                                    } else {
-                                        multiPermissionLauncher.launch(PermissionManager.runtimePermissionsForDevice().toTypedArray())
-                                    }
-                                }
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (allPermissionsGranted) MintSuccess else MaterialTheme.colorScheme.primary,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("allow_all_permissions_button")
-                        ) {
-                            Icon(
-                                imageVector = if (allPermissionsGranted) Icons.Rounded.DoneAll else Icons.Rounded.VerifiedUser,
-                                contentDescription = null,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Allow All Permissions",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = onRefreshPermissions,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("recheck_continue_button")
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Recheck Status", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-
-                            Button(
-                                onClick = {
-                                    onRefreshPermissions()
-                                    onContinueToHome()
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (allCoreGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
-                                    contentColor = if (allCoreGranted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("skip_setup_button")
-                            ) {
-                                Text("Continue", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Spacer(Modifier.width(6.dp))
-                                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
+                .widthIn(max = 560.dp)
+                .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 720.dp)
-                    .statusBarsPadding()
+            // Simple 2-step indicator
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                TactileHeaderBar(
-                    title = "TeleVault Quick Setup",
-                    subtitle = "$grantedCount of $totalCount permissions active • Cloud Backup ready",
-                    leadingIcon = Icons.Rounded.Refresh,
-                    onLeadingClick = onRefreshPermissions,
-                    brandIcon = Icons.Rounded.Security
+                Text(
+                    text = "Step $step of 2",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
                 )
+                Text(
+                    text = "TeleVault",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { if (step == 1) 0.5f else 1f },
+                strokeCap = StrokeCap.Round,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+            )
 
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = tokens.horizontalPadding, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item {
-                        val statusColor by animateColorAsState(
-                            targetValue = when {
-                                allPermissionsGranted -> MintSuccess
-                                allCoreGranted -> MaterialTheme.colorScheme.primary
-                                else -> AmberBadge
-                            },
-                            label = "statusTone"
-                        )
-                        TactileCard(
-                            cornerRadius = tokens.cardCorner,
-                            borderColor = statusColor.copy(alpha = 0.32f)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(46.dp)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(
-                                                    Brush.linearGradient(
-                                                        if (allCoreGranted) listOf(MintSuccess, Color(0xFF059669))
-                                                        else listOf(tokens.accentStart, tokens.accentEnd)
-                                                    )
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = if (allCoreGranted) Icons.Rounded.VerifiedUser else Icons.Rounded.Security,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column {
-                                            Text(
-                                                text = when {
-                                                    allPermissionsGranted -> "All Permissions Configured"
-                                                    allCoreGranted -> "Core Cloud Backup Ready"
-                                                    else -> "Set Up Backup Access"
-                                                },
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = "$grantedCount of $totalCount granted • Core $coreGrantedCount/${coreItems.size}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.width(8.dp))
-                                    TactileStampPill(
-                                        text = "$progressPercent%",
-                                        backgroundColor = statusColor.copy(alpha = 0.14f),
-                                        contentColor = statusColor
-                                    )
-                                }
+            Spacer(Modifier.height(24.dp))
 
-                                LinearProgressIndicator(
-                                    progress = { animatedProgress },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(9.dp)
-                                        .clip(RoundedCornerShape(999.dp)),
-                                    color = if (allCoreGranted) MintSuccess else MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    strokeCap = StrokeCap.Round
-                                )
-
-                                Text(
-                                    text = "Grant access below so TeleVault can encrypt and back up your media, contacts, apps, and system settings to your personal Telegram Saved Messages.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+            AnimatedContent(
+                targetState = step,
+                label = "onboardingStep",
+                modifier = Modifier.weight(1f)
+            ) { currentStep ->
+                if (currentStep == 1) {
+                    StepOneTelegramLogin(
+                        authState = authState,
+                        onSendCode = onSendCode,
+                        onVerifyOtp = onVerifyOtp,
+                        onVerify2fa = onVerify2fa,
+                        onResetAuth = onResetAuth,
+                        onSkipToPermissions = { step = 2 }
+                    )
+                } else {
+                    StepTwoQuickPermissions(
+                        mediaGranted = mediaGranted,
+                        notificationsGranted = notificationsGranted,
+                        batteryUnrestricted = batteryUnrestricted,
+                        shizukuConnected = shizukuConnected,
+                        onAllowMedia = {
+                            runtimePermLauncher.launch(PermissionManager.runtimePermissionsForDevice().toTypedArray())
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionManager.isAllFilesAccessGranted(context)) {
+                                runCatching { context.startActivity(PermissionManager.buildAllFilesAccessIntent(context)) }
                             }
+                        },
+                        onAllowNotifications = {
+                            runtimePermLauncher.launch(PermissionManager.runtimePermissionsForDevice().toTypedArray())
+                        },
+                        onAllowBattery = {
+                            runCatching { context.startActivity(PermissionManager.buildBatteryOptimizationIntent(context)) }
+                        },
+                        onCheckShizuku = onRecheckShizuku,
+                        onFinish = {
+                            onRefreshPermissions()
+                            onContinueToHome()
                         }
-                    }
-
-                    if (coreItems.isNotEmpty()) {
-                        item {
-                            SectionHeading(
-                                title = "Essential Backup & Restore",
-                                trailingText = "$coreGrantedCount/${coreItems.size} Granted"
-                            )
-                        }
-                        items(coreItems, key = { it.id.name }) { item ->
-                            CloudPermissionCard(item = item, onClick = { handleSinglePermissionRequest(item) })
-                        }
-                    }
-
-                    if (optionalItems.isNotEmpty()) {
-                        val optGranted = optionalItems.count { it.isGranted }
-                        item {
-                            SectionHeading(
-                                title = "System Settings, Files & Background Sync",
-                                trailingText = "$optGranted/${optionalItems.size} Granted"
-                            )
-                        }
-                        items(optionalItems, key = { it.id.name }) { item ->
-                            CloudPermissionCard(item = item, onClick = { handleSinglePermissionRequest(item) })
-                        }
-                    }
+                    )
                 }
             }
         }
@@ -407,103 +211,323 @@ fun PermissionsOnboardingScreen(
 }
 
 @Composable
-private fun CloudPermissionCard(item: PermissionItemUi, onClick: () -> Unit) {
-    val icon = when (item.id) {
-        PermissionGroupId.STORAGE_MEDIA -> Icons.Rounded.PermMedia
-        PermissionGroupId.ALL_FILES_ACCESS -> Icons.Rounded.FolderOpen
-        PermissionGroupId.BACKUP_COMM_DATA -> Icons.Rounded.Contacts
-        PermissionGroupId.WRITE_SYSTEM_SETTINGS -> Icons.Rounded.SettingsApplications
-        PermissionGroupId.INSTALL_PACKAGES -> Icons.Rounded.Apps
-        PermissionGroupId.NOTIFICATIONS -> Icons.Rounded.NotificationsActive
-        PermissionGroupId.BATTERY_OPTIMIZATION -> Icons.Rounded.BatteryChargingFull
-    }
-    val categoryLabel = when (item.category) {
-        PermissionCategory.MEDIA_FILES -> "Storage"
-        PermissionCategory.BACKUP_DATA -> "Data & Apps"
-        PermissionCategory.SYSTEM_CONTROL -> "System"
-        PermissionCategory.BACKGROUND -> "Sync"
-    }
-    val tint = if (item.isGranted) MintSuccess else MaterialTheme.colorScheme.primary
-    val bg = if (item.isGranted) MintSuccess.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer
+private fun StepOneTelegramLogin(
+    authState: TelegramMtprotoAuthUiState,
+    onSendCode: (String) -> Unit,
+    onVerifyOtp: (String) -> Unit,
+    onVerify2fa: (String) -> Unit,
+    onResetAuth: () -> Unit,
+    onSkipToPermissions: () -> Unit
+) {
+    var phone by remember { mutableStateOf("") }
+    var otp by remember { mutableStateOf("") }
+    var pw2fa by remember { mutableStateOf("") }
 
-    TactileCard(
-        cornerRadius = 16.dp,
-        borderColor = if (item.isGranted) MintSuccess.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant,
-        onClick = { if (!item.isGranted) onClick() },
+    val isBusy = authState.stage == TelegramMtprotoAuthStage.SENDING_CODE ||
+        authState.stage == TelegramMtprotoAuthStage.VERIFYING_OTP ||
+        authState.stage == TelegramMtprotoAuthStage.VERIFYING_2FA
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .fillMaxWidth()
-            .testTag("permission_card_${item.id.name}")
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
     ) {
-        Row(
+        Spacer(Modifier.height(12.dp))
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .size(68.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(bg),
-                contentAlignment = Alignment.Center
+            Icon(
+                imageVector = Icons.Rounded.CloudDone,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(34.dp)
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            text = "Welcome to TeleVault",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Sign in with Telegram to unlock unlimited, private cloud backup in your personal Saved Messages.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(28.dp))
+
+        if (!authState.errorMessage.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(icon, contentDescription = item.title, tint = tint, modifier = Modifier.size(22.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Surface(
-                        color = if (item.isRequiredForCore) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Text(
-                            text = if (item.isRequiredForCore) "Core" else categoryLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = item.plainEnglishReason,
+                    text = authState.errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+
+        when (authState.stage) {
+            TelegramMtprotoAuthStage.PHONE_ENTRY,
+            TelegramMtprotoAuthStage.SENDING_CODE -> {
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("Phone number with country code") },
+                    placeholder = { Text("+91 9876543210") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("onboarding_phone_input")
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = { onSendCode(phone) },
+                    enabled = !isBusy && phone.trim().length >= 8,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("onboarding_send_code_button")
+                ) {
+                    if (isBusy) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    else Text("Continue", fontWeight = FontWeight.Bold)
+                }
+            }
+            TelegramMtprotoAuthStage.OTP_ENTRY,
+            TelegramMtprotoAuthStage.VERIFYING_OTP -> {
+                Text(
+                    text = "Enter the verification code sent to ${authState.phoneMasked}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-            Spacer(Modifier.width(10.dp))
-            Surface(
-                color = if (item.isGranted) MintSuccess.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.border(
-                    width = 1.dp,
-                    color = tint.copy(alpha = 0.25f),
-                    shape = RoundedCornerShape(999.dp)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = otp,
+                    onValueChange = { otp = it },
+                    label = { Text("Verification code") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth()
                 )
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = { onVerifyOtp(otp) },
+                    enabled = !isBusy && otp.trim().length >= 4,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
                 ) {
-                    if (item.isGranted) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = "Granted", tint = tint, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Granted", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = tint)
-                    } else {
-                        Text(if (item.isSpecialSystemScreen) "Settings" else "Allow", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = tint)
-                        if (item.isSpecialSystemScreen) {
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Open Settings", tint = tint, modifier = Modifier.size(12.dp))
-                        }
-                    }
+                    if (isBusy) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    else Text("Verify Code", fontWeight = FontWeight.Bold)
+                }
+                TextButton(onClick = onResetAuth) { Text("Use a different number") }
+            }
+            TelegramMtprotoAuthStage.PASSWORD_2FA_ENTRY,
+            TelegramMtprotoAuthStage.VERIFYING_2FA -> {
+                Text(
+                    text = "Two-step verification is enabled." + if (authState.passwordHint.isNotBlank()) " Hint: ${authState.passwordHint}" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = pw2fa,
+                    onValueChange = { pw2fa = it },
+                    label = { Text("Telegram 2FA password") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = { onVerify2fa(pw2fa) },
+                    enabled = !isBusy && pw2fa.isNotBlank(),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    if (isBusy) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    else Text("Unlock Account", fontWeight = FontWeight.Bold)
+                }
+            }
+            TelegramMtprotoAuthStage.AUTHENTICATED -> {
+                Text("Connected!", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MintSuccess)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        TextButton(
+            onClick = onSkipToPermissions,
+            modifier = Modifier.testTag("onboarding_skip_telegram_button")
+        ) {
+            Text("Skip for now")
+        }
+    }
+}
+
+@Composable
+private fun StepTwoQuickPermissions(
+    mediaGranted: Boolean,
+    notificationsGranted: Boolean,
+    batteryUnrestricted: Boolean,
+    shizukuConnected: Boolean,
+    onAllowMedia: () -> Unit,
+    onAllowNotifications: () -> Unit,
+    onAllowBattery: () -> Unit,
+    onCheckShizuku: () -> Unit,
+    onFinish: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Text(
+                text = "Quick Permissions",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Allow only what you need so TeleVault can keep your photos, files, and backups safe.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+
+            SimplePermissionRow(
+                icon = Icons.Rounded.PermMedia,
+                title = "Storage & Media Access",
+                reason = "To back up photos, videos, and files.",
+                granted = mediaGranted,
+                actionLabel = "Allow",
+                onClick = onAllowMedia
+            )
+            SimplePermissionRow(
+                icon = Icons.Rounded.NotificationsActive,
+                title = "Notifications",
+                reason = "For smooth background backup progress.",
+                granted = notificationsGranted,
+                actionLabel = "Allow",
+                onClick = onAllowNotifications
+            )
+            SimplePermissionRow(
+                icon = Icons.Rounded.BatteryChargingFull,
+                title = "Background Battery Unrestricted",
+                reason = "So Daily Auto-Backup runs reliably.",
+                granted = batteryUnrestricted,
+                actionLabel = "Allow",
+                onClick = onAllowBattery
+            )
+            SimplePermissionRow(
+                icon = Icons.Rounded.Shield,
+                title = "Shizuku / ADB (Optional)",
+                reason = "For full System Settings restore & silent app installs.",
+                granted = shizukuConnected,
+                actionLabel = "Skip for now",
+                onClick = onCheckShizuku,
+                isOptional = true
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Button(
+            onClick = onFinish,
+            shape = RoundedCornerShape(999.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .testTag("skip_setup_button")
+        ) {
+            Text("Start Using TeleVault", fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(8.dp))
+            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun SimplePermissionRow(
+    icon: ImageVector,
+    title: String,
+    reason: String,
+    granted: Boolean,
+    actionLabel: String,
+    onClick: () -> Unit,
+    isOptional: Boolean = false
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (granted) MintSuccess.copy(alpha = 0.14f)
+                        else MaterialTheme.colorScheme.primaryContainer
+                    )
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = if (granted) MintSuccess else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(8.dp))
+            if (granted) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Allowed",
+                    tint = MintSuccess,
+                    modifier = Modifier.size(26.dp)
+                )
+            } else if (isOptional) {
+                TextButton(onClick = onClick) {
+                    Text(actionLabel, maxLines = 1)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onClick,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(actionLabel, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

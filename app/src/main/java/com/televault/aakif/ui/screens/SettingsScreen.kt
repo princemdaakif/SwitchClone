@@ -57,12 +57,16 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -114,6 +118,8 @@ import com.televault.aakif.ui.theme.BrandBlue
 import com.televault.aakif.ui.theme.BrandSky
 import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
+import com.televault.aakif.BuildConfig
+import com.televault.aakif.util.AppUpdateInfo
 import com.televault.aakif.util.Formatters
 import kotlin.math.roundToInt
 
@@ -162,7 +168,13 @@ fun SettingsScreen(
     onUpdateCacheLimitPreset: (CacheLimitPreset) -> Unit = {},
     onUpdateParallelDownloadStreams: (Int) -> Unit = {},
     onUpdatePhotoBackupSchedule: (PhotoBackupSchedule) -> Unit = {},
-    onUpdatePhotoBackupWifiOnly: (Boolean) -> Unit = {}
+    onUpdatePhotoBackupWifiOnly: (Boolean) -> Unit = {},
+    onUpdateSmooth120Hz: (Boolean) -> Unit = {},
+    onUpdateSilentAppRestore: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    isCheckingUpdate: Boolean = false,
+    appUpdateInfo: AppUpdateInfo? = null,
+    onDismissUpdateInfo: () -> Unit = {}
 ) {
     val backupAccessMode = shizukuStatus.activeMode
     val context = LocalContext.current
@@ -243,6 +255,65 @@ fun SettingsScreen(
                 onResetPreferences()
             },
             onDismiss = { showResetDialog = false }
+        )
+    }
+    if (appUpdateInfo != null) {
+        AlertDialog(
+            onDismissRequest = onDismissUpdateInfo,
+            icon = { Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = {
+                Text(
+                    if (appUpdateInfo.hasUpdate) "Update Available (v${appUpdateInfo.latestVersion})"
+                    else "TeleVault is Up to Date"
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (appUpdateInfo.hasUpdate) {
+                            "Installed: v${appUpdateInfo.currentVersion} → Latest: v${appUpdateInfo.latestVersion}"
+                        } else {
+                            "You are running the latest version (v${appUpdateInfo.currentVersion})."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (appUpdateInfo.hasUpdate && appUpdateInfo.changelog.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = appUpdateInfo.changelog.take(600),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (appUpdateInfo.hasUpdate) {
+                    TextButton(
+                        onClick = {
+                            onDismissUpdateInfo()
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(appUpdateInfo.downloadUrl)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }
+                        }
+                    ) {
+                        Text("Download APK")
+                    }
+                } else {
+                    TextButton(onClick = onDismissUpdateInfo) { Text("OK") }
+                }
+            },
+            dismissButton = if (appUpdateInfo.hasUpdate) {
+                { TextButton(onClick = onDismissUpdateInfo) { Text("Later") } }
+            } else null
         )
     }
 
@@ -391,6 +462,15 @@ fun SettingsScreen(
                                     checked = settings.animationsEnabled,
                                     onCheckedChange = onUpdateAnimationsEnabled
                                 )
+
+                                SettingsToggleRow(
+                                    icon = Icons.Rounded.Speed,
+                                    title = "Smooth 120Hz Refresh Rate",
+                                    subtitle = "Request your display's highest refresh rate for fluid scrolling",
+                                    checked = settings.smooth120HzEnabled,
+                                    onCheckedChange = onUpdateSmooth120Hz,
+                                    modifier = Modifier.testTag("settings_smooth_120hz_switch")
+                                )
                             }
                         }
                     }
@@ -404,7 +484,7 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                SectionHeading("App Settings", "v2.0")
+                                SectionHeading("App Settings", "v${BuildConfig.VERSION_NAME}")
 
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -567,6 +647,15 @@ fun SettingsScreen(
                                     }
                                     TextButton(onClick = onRecheckEngine) { Text("Recheck") }
                                 }
+
+                                SettingsToggleRow(
+                                    icon = Icons.Rounded.Shield,
+                                    title = "Silent App Restore",
+                                    subtitle = "Install backed-up APKs quietly when Shizuku or ADB is active",
+                                    checked = settings.silentAppRestoreEnabled,
+                                    onCheckedChange = onUpdateSilentAppRestore,
+                                    modifier = Modifier.testTag("settings_silent_restore_switch")
+                                )
 
                                 HorizontalDivider()
 
@@ -839,17 +928,35 @@ fun SettingsScreen(
                                     .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                SectionHeading("About TeleVault", "Open-Source Android App")
+                                SectionHeading("About TeleVault", "v${BuildConfig.VERSION_NAME}")
                                 Text(
                                     text = "TeleVault | Developed by AAKIF",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Google Drive-style Cloud Backup & Restore powered by encrypted Telegram Saved Messages, large-file auto-splitting, and Shizuku/ADB system settings backup.",
+                                    text = "Cloud backup, photo gallery, and file manager powered by your personal Telegram Saved Messages.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                OutlinedButton(
+                                    onClick = onCheckForUpdates,
+                                    enabled = !isCheckingUpdate,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_check_updates_button")
+                                ) {
+                                    if (isCheckingUpdate) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Checking for updates...")
+                                    } else {
+                                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Check for Updates")
+                                    }
+                                }
                                 HorizontalDivider()
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),

@@ -1000,11 +1000,7 @@ private fun CloudEntryListRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = buildString {
-                        append(Formatters.formatBytes(entry.totalPlainSizeBytes))
-                        if (entry.chunkCount > 1) append(" • ${entry.chunkCount} parts")
-                        append(" • AES-256")
-                    },
+                    text = "${Formatters.formatBytes(entry.totalPlainSizeBytes)} • ${Formatters.formatTimestamp(entry.dateModifiedMillis)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1056,15 +1052,6 @@ private fun CloudEntryGridCard(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                if (entry.chunkCount > 1) {
-                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-                        Text(
-                            text = "${entry.chunkCount}p",
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
             }
             Text(entry.originalFileName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(Formatters.formatBytes(entry.totalPlainSizeBytes), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
