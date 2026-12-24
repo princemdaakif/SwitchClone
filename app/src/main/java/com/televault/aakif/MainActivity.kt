@@ -16,14 +16,23 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import android.app.Activity
+import android.os.Build
+import android.provider.MediaStore
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
-import androidx.compose.material.icons.outlined.CloudQueue
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,25 +68,39 @@ import com.televault.aakif.backup.CloudBackupManifest
 import com.televault.aakif.backup.TelegramRemoteBackupSummary
 import com.televault.aakif.data.model.ThemeMode
 import com.televault.aakif.ui.MainViewModel
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import com.televault.aakif.data.local.CloudVaultEntryEntity
+import com.televault.aakif.data.local.GalleryMediaEntity
+import com.televault.aakif.ui.screens.ActiveMediaViewer
 import com.televault.aakif.ui.screens.AppLockScreen
+import com.televault.aakif.ui.screens.AudioMiniPlayerBar
 import com.televault.aakif.ui.screens.BackupPartsInspectorDialog
 import com.televault.aakif.ui.screens.BackupPasswordPromptDialog
 import com.televault.aakif.ui.screens.BackupsScreen
-import com.televault.aakif.ui.screens.DriveScreen
+import com.televault.aakif.ui.screens.FilesManagerScreen
 import com.televault.aakif.ui.screens.HomeScreen
+import com.televault.aakif.ui.screens.PdfViewerDialog
 import com.televault.aakif.ui.screens.PermissionsOnboardingScreen
+import com.televault.aakif.ui.screens.PhotoViewerDialog
+import com.televault.aakif.ui.screens.PhotosGalleryScreen
+import com.televault.aakif.ui.screens.PreparingViewerDialog
 import com.televault.aakif.ui.screens.RestoreReportDialog
 import com.televault.aakif.ui.screens.SettingsScreen
 import com.televault.aakif.ui.screens.SmartRestorePickerDialog
 import com.televault.aakif.ui.screens.SystemSettingsRestoreChecklistDialog
 import com.televault.aakif.ui.screens.TelegramConnectDialog
+import com.televault.aakif.ui.screens.TextCodeViewerDialog
+import com.televault.aakif.ui.screens.VideoViewerDialog
 import com.televault.aakif.ui.theme.TeleVaultTheme
 import kotlinx.serialization.Serializable
+import java.io.File
 
 @Serializable object RoutePermissions
 @Serializable object RouteHome
+@Serializable object RoutePhotos
+@Serializable object RouteFiles
 @Serializable object RouteBackups
-@Serializable object RouteDrive
 @Serializable object RouteSettings
 
 private data class TopLevelNavItem<T : Any>(
@@ -149,16 +172,37 @@ private fun TeleVaultAppRoot(viewModel: MainViewModel) {
     val unlockedManifest by viewModel.unlockedManifestForRestore.collectAsStateWithLifecycle()
     val lastRestoreReport by viewModel.lastRestoreReport.collectAsStateWithLifecycle()
     val uiNotice by viewModel.uiNotice.collectAsStateWithLifecycle()
+    val cloudVaultEntries by viewModel.cloudVaultEntries.collectAsStateWithLifecycle()
+    val cloudVirtualFolders by viewModel.cloudVirtualFolders.collectAsStateWithLifecycle()
+    val galleryMediaItems by viewModel.galleryMediaItems.collectAsStateWithLifecycle()
+    val isSyncingGallery by viewModel.isSyncingGallery.collectAsStateWithLifecycle()
+    val photoAlbumFilter by viewModel.photoAlbumFilter.collectAsStateWithLifecycle()
+    val activeMediaViewer by viewModel.activeMediaViewer.collectAsStateWithLifecycle()
+    val audioPlayerState by viewModel.audioPlayerState.collectAsStateWithLifecycle()
+    val thumbnailCacheBytes by viewModel.thumbnailCacheBytes.collectAsStateWithLifecycle()
+    val streamCacheBytes by viewModel.streamCacheBytes.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
-    // Shared root-level dialog states (accessible across Home, Backups, Drive, Settings)
+    // Shared root-level dialog states
     var showTelegramConnectDialog by remember { mutableStateOf(false) }
     var showBackupPasswordDialog by remember { mutableStateOf(false) }
     var pendingSingleFileUploadUri by remember { mutableStateOf<Uri?>(null) }
     var pendingUnlockRemote by remember { mutableStateOf<Pair<TelegramRemoteBackupSummary, Boolean>?>(null) }
+    var pendingVaultPasswordAction by remember { mutableStateOf<Pair<CloudVaultEntryEntity, Boolean>?>(null) } // entry to downloadInsteadOfOpen
     var cachedDecryptPassword by remember { mutableStateOf("") }
     var inspectedBackup by remember { mutableStateOf<TelegramRemoteBackupSummary?>(null) }
     var showSettingsChecklistOnly by remember { mutableStateOf(false) }
     var pendingRestoreWithChecklist by remember { mutableStateOf<PendingRestoreChecklistRequest?>(null) }
+    var pendingFreeUpItems by remember { mutableStateOf<List<GalleryMediaEntity>>(emptyList()) }
+
+    val deleteRequestLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && pendingFreeUpItems.isNotEmpty()) {
+            viewModel.markItemsCloudOnlyAfterDelete(pendingFreeUpItems)
+        }
+        pendingFreeUpItems = emptyList()
+    }
 
     LaunchedEffect(uiNotice) {
         val msg = uiNotice
@@ -198,18 +242,25 @@ private fun TeleVaultAppRoot(viewModel: MainViewModel) {
                 testTag = "bottom_nav_home"
             ),
             TopLevelNavItem(
+                route = RoutePhotos,
+                label = "Photos",
+                selectedIcon = Icons.Rounded.PhotoLibrary,
+                unselectedIcon = Icons.Outlined.PhotoLibrary,
+                testTag = "bottom_nav_photos"
+            ),
+            TopLevelNavItem(
+                route = RouteFiles,
+                label = "Files",
+                selectedIcon = Icons.Rounded.Folder,
+                unselectedIcon = Icons.Outlined.Folder,
+                testTag = "bottom_nav_files"
+            ),
+            TopLevelNavItem(
                 route = RouteBackups,
                 label = "Backups",
                 selectedIcon = Icons.Rounded.Backup,
                 unselectedIcon = Icons.Outlined.Backup,
                 testTag = "bottom_nav_backups"
-            ),
-            TopLevelNavItem(
-                route = RouteDrive,
-                label = "Drive",
-                selectedIcon = Icons.Rounded.CloudQueue,
-                unselectedIcon = Icons.Outlined.CloudQueue,
-                testTag = "bottom_nav_drive"
             ),
             TopLevelNavItem(
                 route = RouteSettings,
@@ -225,8 +276,9 @@ private fun TeleVaultAppRoot(viewModel: MainViewModel) {
     val currentDestination = navBackStackEntry?.destination
     val isTopLevelRoute = currentDestination?.hierarchy?.any { dest ->
         dest.hasRoute(RouteHome::class) ||
+            dest.hasRoute(RoutePhotos::class) ||
+            dest.hasRoute(RouteFiles::class) ||
             dest.hasRoute(RouteBackups::class) ||
-            dest.hasRoute(RouteDrive::class) ||
             dest.hasRoute(RouteSettings::class)
     } == true
 
@@ -369,11 +421,87 @@ private fun TeleVaultAppRoot(viewModel: MainViewModel) {
             accessMode = backupAccessMode,
             onConfirm = { _ ->
                 showSettingsChecklistOnly = false
-                navigateToTopLevel(RouteDrive)
-                viewModel.postNotice("Pick a System Settings backup in Drive to restore with your checklist.")
+                navigateToTopLevel(RouteFiles)
+                viewModel.postNotice("Pick a System Settings backup in Files to restore with your checklist.")
             },
             onDismiss = { showSettingsChecklistOnly = false }
         )
+    }
+
+    val vaultPwAction = pendingVaultPasswordAction
+    if (vaultPwAction != null) {
+        val (entry, downloadOnly) = vaultPwAction
+        BackupPasswordPromptDialog(
+            title = if (downloadOnly) "Download & Auto-Merge" else "Unlock & Stream File",
+            subtitle = "Enter the AES-256-GCM password for ${entry.originalFileName}.",
+            showScheduleStoreOption = false,
+            confirmLabel = if (downloadOnly) "Download" else "Open",
+            onConfirm = { password, _ ->
+                pendingVaultPasswordAction = null
+                cachedDecryptPassword = password
+                if (downloadOnly) {
+                    viewModel.downloadCloudVaultEntryToDownloads(entry, password)
+                } else {
+                    viewModel.openCloudVaultEntryWithPassword(entry, password)
+                }
+            },
+            onDismiss = { pendingVaultPasswordAction = null }
+        )
+    }
+
+    // Active built-in media & document viewers
+    when (val viewer = activeMediaViewer) {
+        is ActiveMediaViewer.Video -> {
+            VideoViewerDialog(
+                title = viewer.title,
+                uri = viewer.uri,
+                isTeleVaultStream = viewer.isTeleVaultStream,
+                streamBackupId = viewer.streamBackupId,
+                onDismiss = { viewModel.dismissMediaViewer() }
+            )
+        }
+        is ActiveMediaViewer.PhotoGallery -> {
+            PhotoViewerDialog(
+                items = viewer.items,
+                initialIndex = viewer.initialIndex,
+                onToggleFavorite = { item ->
+                    viewModel.toggleGalleryFavorite(item.key, item.isFavorite)
+                },
+                onDownloadCloudItem = { item ->
+                    val entry = cloudVaultEntries.firstOrNull { it.backupId == item.cloudBackupId }
+                    if (entry != null) {
+                        val pw = viewModel.getSessionDecryptPassword()
+                        if (pw.isNotBlank()) viewModel.downloadCloudVaultEntryToDownloads(entry, pw)
+                        else pendingVaultPasswordAction = entry to true
+                    }
+                },
+                onDismiss = { viewModel.dismissMediaViewer() }
+            )
+        }
+        is ActiveMediaViewer.Pdf -> {
+            PdfViewerDialog(
+                title = viewer.title,
+                file = viewer.file,
+                onDismiss = { viewModel.dismissMediaViewer() }
+            )
+        }
+        is ActiveMediaViewer.TextCode -> {
+            TextCodeViewerDialog(
+                title = viewer.title,
+                file = viewer.file,
+                onDismiss = { viewModel.dismissMediaViewer() }
+            )
+        }
+        is ActiveMediaViewer.Preparing -> {
+            PreparingViewerDialog(
+                title = viewer.title,
+                statusText = viewer.statusText,
+                completed = viewer.completed,
+                total = viewer.total,
+                onDismiss = { viewModel.dismissMediaViewer() }
+            )
+        }
+        null -> Unit
     }
 
     val report = lastRestoreReport
@@ -390,45 +518,56 @@ private fun TeleVaultAppRoot(viewModel: MainViewModel) {
         snackbarHost = { SnackbarHost(snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            AnimatedVisibility(
-                visible = isTopLevelRoute,
-                enter = slideInVertically(tween(animDuration)) { it } + fadeIn(tween(animDuration)),
-                exit = slideOutVertically(tween(animDuration)) { it } + fadeOut(tween(animDuration))
-            ) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 3.dp,
-                    modifier = Modifier.navigationBarsPadding()
+            Column {
+                val activeAudio = audioPlayerState
+                if (activeAudio != null && isTopLevelRoute) {
+                    AudioMiniPlayerBar(
+                        audio = activeAudio,
+                        onClose = { viewModel.closeAudioPlayer() }
+                    )
+                }
+                AnimatedVisibility(
+                    visible = isTopLevelRoute,
+                    enter = slideInVertically(tween(animDuration)) { it } + fadeIn(tween(animDuration)),
+                    exit = slideOutVertically(tween(animDuration)) { it } + fadeOut(tween(animDuration))
                 ) {
-                    topLevelNavItems.forEach { item ->
-                        val selected = currentDestination?.hierarchy?.any {
-                            it.hasRoute(item.route::class)
-                        } == true
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                if (!selected) navigateToTopLevel(item.route)
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                    contentDescription = item.label
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                            ),
-                            modifier = Modifier.testTag(item.testTag)
-                        )
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 3.dp,
+                        modifier = Modifier.navigationBarsPadding()
+                    ) {
+                        topLevelNavItems.forEach { item ->
+                            val selected = currentDestination?.hierarchy?.any {
+                                it.hasRoute(item.route::class)
+                            } == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    if (!selected) navigateToTopLevel(item.route)
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                        contentDescription = item.label
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                ),
+                                modifier = Modifier.testTag(item.testTag)
+                            )
+                        }
                     }
                 }
             }
@@ -482,11 +621,13 @@ private fun TeleVaultAppRoot(viewModel: MainViewModel) {
                         cloudProgress = cloudProgress,
                         themeMode = settings.themeMode,
                         missingCorePermissionsCount = missingCore,
+                        photoBackupSchedule = settings.photoBackupSchedule,
                         onBackUpNowClick = {
                             pendingSingleFileUploadUri = null
                             showBackupPasswordDialog = true
                         },
-                        onOpenDriveClick = { navigateToTopLevel(RouteDrive) },
+                        onOpenDriveClick = { navigateToTopLevel(RouteFiles) },
+                        onOpenPhotosClick = { navigateToTopLevel(RoutePhotos) },
                         onOpenBackupsClick = { navigateToTopLevel(RouteBackups) },
                         onConnectTelegramClick = { showTelegramConnectDialog = true },
                         onOpenPermissionsClick = { navController.navigate(RoutePermissions) },
@@ -558,37 +699,78 @@ private fun TeleVaultAppRoot(viewModel: MainViewModel) {
                     )
                 }
 
-                composable<RouteDrive> {
-                    DriveScreen(
+                composable<RoutePhotos> {
+                    PhotosGalleryScreen(
+                        settings = settings,
+                        mediaItems = galleryMediaItems,
+                        isSyncing = isSyncingGallery,
+                        albumFilter = photoAlbumFilter,
+                        onSelectAlbum = { viewModel.updatePhotoAlbumFilter(it) },
+                        onRefreshGallery = { viewModel.refreshGalleryAndVaultIndex() },
+                        onOpenMedia = { item, list ->
+                            viewModel.openGalleryMediaItem(item, list) { entry ->
+                                pendingVaultPasswordAction = entry to false
+                            }
+                        },
+                        onTriggerBackupNow = { viewModel.triggerPhotoBackupNow() },
+                        onUpdatePhotoSchedule = { viewModel.updatePhotoBackupSchedule(it) },
+                        onUpdatePhotoWifiOnly = { viewModel.updatePhotoBackupWifiOnly(it) },
+                        onUpdatePhotoChargingOnly = { viewModel.updatePhotoBackupChargingOnly(it) },
+                        onUpdatePhotoBatteryNotLow = { viewModel.updatePhotoBackupBatteryNotLow(it) },
+                        onUpdatePhotoFolders = { viewModel.updatePhotoBackupFolders(it) },
+                        onRequestFreeUpSpace = { items ->
+                            if (items.isEmpty()) return@PhotosGalleryScreen
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                val uris = items.mapNotNull { runCatching { Uri.parse(it.localUri) }.getOrNull() }
+                                if (uris.isNotEmpty()) {
+                                    pendingFreeUpItems = items
+                                    val pi = MediaStore.createDeleteRequest(context.contentResolver, uris)
+                                    deleteRequestLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                                }
+                            } else {
+                                items.forEach { it.localUri.takeIf { u -> u.isNotBlank() }?.let { u ->
+                                    runCatching { context.contentResolver.delete(Uri.parse(u), null, null) }
+                                } }
+                                viewModel.markItemsCloudOnlyAfterDelete(items)
+                            }
+                        }
+                    )
+                }
+
+                composable<RouteFiles> {
+                    FilesManagerScreen(
                         telegramLinked = settings.telegramLinked,
-                        remoteBackups = remoteBackups,
-                        isLoadingDrive = isLoadingDrive,
-                        searchQuery = driveSearchQuery,
-                        categoryFilter = driveCategoryFilter,
-                        viewMode = driveViewMode,
-                        sortOrder = driveSortOrder,
-                        selectedBackupIds = selectedDriveBackupIds,
-                        cloudProgress = cloudProgress,
-                        onSearchChange = { viewModel.updateDriveSearchQuery(it) },
-                        onSelectCategory = { viewModel.selectDriveCategoryFilter(it) },
-                        onToggleViewMode = { viewModel.toggleDriveViewMode() },
-                        onSelectSortOrder = { viewModel.updateDriveSortOrder(it) },
-                        onToggleSelectBackup = { viewModel.toggleDriveBackupSelected(it) },
-                        onClearSelection = { viewModel.clearDriveSelection() },
-                        onDeleteSelected = { viewModel.deleteSelectedDriveBackups() },
-                        onRefresh = { viewModel.refreshRemoteBackups() },
+                        cloudEntries = cloudVaultEntries,
+                        virtualFolders = cloudVirtualFolders,
+                        isLoadingCloud = isLoadingDrive,
+                        onRefreshCloud = { viewModel.refreshRemoteBackups() },
                         onConnectTelegramClick = { showTelegramConnectDialog = true },
-                        onRestoreAllClick = { remote -> pendingUnlockRemote = remote to true },
-                        onSelectiveRestoreClick = { remote -> pendingUnlockRemote = remote to false },
-                        onInspectPartsClick = { remote -> inspectedBackup = remote },
-                        onDeleteSingleClick = { remote -> viewModel.deleteCloudBackup(remote) },
-                        onUploadSingleFile = { uri ->
+                        onOpenCloudEntry = { entry ->
+                            val pw = viewModel.getSessionDecryptPassword()
+                            if (pw.isNotBlank()) viewModel.openCloudVaultEntryWithPassword(entry, pw)
+                            else pendingVaultPasswordAction = entry to false
+                        },
+                        onDownloadCloudEntry = { entry ->
+                            val pw = viewModel.getSessionDecryptPassword()
+                            if (pw.isNotBlank()) viewModel.downloadCloudVaultEntryToDownloads(entry, pw)
+                            else pendingVaultPasswordAction = entry to true
+                        },
+                        onRenameCloudEntry = { entry, newName -> viewModel.renameCloudVaultEntry(entry, newName) },
+                        onMoveCloudEntry = { entry, folder -> viewModel.moveCloudVaultEntry(entry, folder) },
+                        onToggleCloudFavorite = { entry -> viewModel.toggleCloudVaultFavorite(entry) },
+                        onDeleteCloudEntries = { list -> viewModel.deleteCloudVaultEntries(list) },
+                        onCreateVirtualFolder = { name, parent -> viewModel.createVirtualCloudFolder(name, parent) },
+                        onUploadSingleFileUri = { uri ->
                             pendingSingleFileUploadUri = uri
                             showBackupPasswordDialog = true
                         },
                         onAddSafFolder = { uri -> viewModel.addSafFolder(uri) },
-                        onTogglePauseCloud = { viewModel.togglePauseCloudTransfer() },
-                        onCancelCloud = { viewModel.cancelCloudTransfer() }
+                        onOpenLocalFile = { item -> viewModel.openLocalStorageItem(item) },
+                        onUploadLocalFile = { item ->
+                            pendingSingleFileUploadUri = Uri.fromFile(File(item.path))
+                            showBackupPasswordDialog = true
+                        },
+                        onDeleteLocalItems = { items -> viewModel.deleteLocalStorageItems(items) }
                     )
                 }
 
@@ -629,7 +811,13 @@ private fun TeleVaultAppRoot(viewModel: MainViewModel) {
                         onUpdateHideSensitivePreviews = { viewModel.updateHideSensitivePreviews(it) },
                         onUpdateAutoVerifySha256 = { viewModel.updateAutoVerifySha256(it) },
                         onOpenPermissionsSetup = { navController.navigate(RoutePermissions) },
-                        onResetPreferences = { viewModel.resetPreferencesToDefaults() }
+                        onResetPreferences = { viewModel.resetPreferencesToDefaults() },
+                        thumbnailCacheBytes = thumbnailCacheBytes,
+                        streamCacheBytes = streamCacheBytes,
+                        onUpdateCacheLimitPreset = { viewModel.updateCacheLimitPreset(it) },
+                        onUpdateParallelDownloadStreams = { viewModel.updateParallelDownloadStreams(it) },
+                        onUpdatePhotoBackupSchedule = { viewModel.updatePhotoBackupSchedule(it) },
+                        onUpdatePhotoBackupWifiOnly = { viewModel.updatePhotoBackupWifiOnly(it) }
                     )
                 }
             }

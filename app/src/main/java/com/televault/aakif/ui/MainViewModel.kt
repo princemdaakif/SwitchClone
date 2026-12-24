@@ -17,34 +17,53 @@ import com.televault.aakif.backup.CloudBackupManifest
 import com.televault.aakif.backup.CloudBackupProgressState
 import com.televault.aakif.backup.CloudRestoreManager
 import com.televault.aakif.backup.CloudTransferStage
+import com.televault.aakif.backup.DailyPhotosBackupWorker
 import com.televault.aakif.backup.DirectTelegramMtprotoManager
 import com.televault.aakif.backup.ExtrasBackupSummary
 import com.televault.aakif.backup.KeystorePassphraseVault
+import com.televault.aakif.backup.MediaIndexSyncEngine
+import com.televault.aakif.backup.ParallelChunkDownloader
 import com.televault.aakif.backup.PersonalBackupSummary
 import com.televault.aakif.backup.RestoreReportSummary
 import com.televault.aakif.backup.SavedMessagesLibraryCategory
 import com.televault.aakif.backup.ShizukuEngineStatus
 import com.televault.aakif.backup.SystemSettingsRestoreSelection
+import com.televault.aakif.backup.TeleVaultStreamHelper
+import com.televault.aakif.backup.TeleVaultStreamRegistry
+import com.televault.aakif.backup.TeleVaultStreamSession
 import com.televault.aakif.backup.TelegramBackupWorker
 import com.televault.aakif.backup.TelegramChunkPreset
 import com.televault.aakif.backup.TelegramCloudClient
 import com.televault.aakif.backup.TelegramMtprotoAuthStage
 import com.televault.aakif.backup.TelegramMtprotoAuthUiState
 import com.televault.aakif.backup.TelegramRemoteBackupSummary
+import com.televault.aakif.backup.ThumbnailHelper
+import com.televault.aakif.backup.VaultCacheManager
 import com.televault.aakif.data.clone.CloneDataHelpers
 import com.televault.aakif.data.local.AppDatabase
 import com.televault.aakif.data.local.AppSettings
 import com.televault.aakif.data.local.CloudBackupRunEntity
+import com.televault.aakif.data.local.CloudFolderEntity
 import com.televault.aakif.data.local.CloudRestoreRunEntity
+import com.televault.aakif.data.local.CloudVaultEntryEntity
+import com.televault.aakif.data.local.GalleryMediaEntity
 import com.televault.aakif.data.local.SafFolderEntity
 import com.televault.aakif.data.local.SettingsRepository
 import com.televault.aakif.data.model.AppLanguage
+import com.televault.aakif.data.model.CacheLimitPreset
 import com.televault.aakif.data.model.DriveSortOrder
 import com.televault.aakif.data.model.DriveViewMode
+import com.televault.aakif.data.model.MediaSyncState
+import com.televault.aakif.data.model.PhotoAlbumFilter
+import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.data.model.ThemeAccentPreset
 import com.televault.aakif.data.model.ThemeMode
 import com.televault.aakif.permissions.PermissionItemUi
 import com.televault.aakif.permissions.PermissionManager
+import com.televault.aakif.ui.screens.ActiveMediaViewer
+import com.televault.aakif.ui.screens.AudioPlayerState
+import com.televault.aakif.ui.screens.LocalStorageItem
+import com.televault.aakif.ui.screens.PhotoViewerItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -64,6 +83,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepo = SettingsRepository(context)
     private val db = AppDatabase.getInstance(context)
     private val cloudDao = db.cloudBackupDao()
+    private val vaultDao = db.cloudVaultDao()
+    private val galleryDao = db.galleryMediaDao()
 
     private val telegramClient = TelegramCloudClient()
     private val cloudBackupEngine = CloudBackupEngine(context, telegramClient)
@@ -129,6 +150,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _cacheBytes = MutableStateFlow(0L)
     val cacheBytes: StateFlow<Long> = _cacheBytes.asStateFlow()
+
+    private val _thumbnailCacheBytes = MutableStateFlow(0L)
+    val thumbnailCacheBytes: StateFlow<Long> = _thumbnailCacheBytes.asStateFlow()
+
+    private val _streamCacheBytes = MutableStateFlow(0L)
+    val streamCacheBytes: StateFlow<Long> = _streamCacheBytes.asStateFlow()
+
+    // Zero-loading Room-backed Vault & Gallery timelines
+    val cloudVaultEntries: StateFlow<List<CloudVaultEntryEntity>> = vaultDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val cloudVirtualFolders: StateFlow<List<CloudFolderEntity>> = vaultDao.observeFolders()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val galleryMediaItems: StateFlow<List<GalleryMediaEntity>> = galleryDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _isSyncingGallery = MutableStateFlow(false)
+    val isSyncingGallery: StateFlow<Boolean> = _isSyncingGallery.asStateFlow()
+
+    private val _photoAlbumFilter = MutableStateFlow(PhotoAlbumFilter.ALL)
+    val photoAlbumFilter: StateFlow<PhotoAlbumFilter> = _photoAlbumFilter.asStateFlow()
+
+    private val _activeMediaViewer = MutableStateFlow<ActiveMediaViewer?>(null)
+    val activeMediaViewer: StateFlow<ActiveMediaViewer?> = _activeMediaViewer.asStateFlow()
+
+    private val _audioPlayerState = MutableStateFlow<AudioPlayerState?>(null)
+    val audioPlayerState: StateFlow<AudioPlayerState?> = _audioPlayerState.asStateFlow()
+
+    @Volatile
+    private var sessionDecryptPassword: String = ""
 
     private val _selectedCloudCategories = MutableStateFlow(
         setOf(
@@ -216,6 +268,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!s.appLockEnabled || !s.hasPinConfigured) {
                 _appUnlocked.value = true
             }
+            refreshGalleryAndVaultIndex(remoteList = emptyList())
             if (s.telegramLinked) {
                 refreshRemoteBackups()
             }
@@ -347,16 +400,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val backupDir = BackupEngine.getBackupRootDir(context)
             _localBackupStorageBytes.value = computeDirBytes(backupDir)
+            _thumbnailCacheBytes.value = VaultCacheManager.thumbnailCacheBytes(context)
+            _streamCacheBytes.value = VaultCacheManager.streamCacheBytes(context)
             _cacheBytes.value = computeDirBytes(context.cacheDir)
         }
     }
 
     fun clearAppCache() {
         viewModelScope.launch(Dispatchers.IO) {
+            VaultCacheManager.clearAllCaches(context)
             context.cacheDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
             refreshStorageMetrics()
-            _uiNotice.value = "App cache cleared"
+            _uiNotice.value = "Local thumbnail & stream caches cleared (cloud data untouched)"
         }
+    }
+
+    fun updateCacheLimitPreset(preset: CacheLimitPreset) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsRepo.setCacheLimitPreset(preset)
+            VaultCacheManager.trimCachesToLimit(context, preset.maxBytes)
+            refreshStorageMetrics()
+            _uiNotice.value = "Cache limit set to ${preset.label}"
+        }
+    }
+
+    fun updateParallelDownloadStreams(streams: Int) {
+        viewModelScope.launch { settingsRepo.setParallelDownloadStreams(streams) }
     }
 
     // -------------------------------------------------------------------------
@@ -715,6 +784,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 telegramClient.unlinkAccount(s.telegramBackendUrl, s.telegramSessionToken)
             }
             settingsRepo.clearTelegramConnection()
+            sessionDecryptPassword = ""
+            TeleVaultStreamRegistry.clearAll()
             _remoteBackups.value = emptyList()
             _telegramAuthUiState.value = TelegramMtprotoAuthUiState()
             _uiNotice.value = "Signed out of Telegram Saved Messages"
@@ -855,6 +926,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sessionToken = s.telegramSessionToken
                 ).onSuccess { list ->
                     _remoteBackups.value = list
+                    refreshGalleryAndVaultIndex(remoteList = list)
                 }.onFailure { err ->
                     _uiNotice.value = err.message ?: "Could not fetch Saved Messages backups"
                 }
@@ -955,6 +1027,441 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshRemoteBackups()
             }.onFailure { err ->
                 _uiNotice.value = err.message ?: "Delete failed"
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Photos Gallery, Zero-Loading Index, Daily Auto-Backup & Streaming Viewers
+    // -------------------------------------------------------------------------
+    fun rememberSessionDecryptPassword(password: String) {
+        sessionDecryptPassword = password
+    }
+
+    fun getSessionDecryptPassword(): String = sessionDecryptPassword
+
+    fun updatePhotoAlbumFilter(filter: PhotoAlbumFilter) {
+        _photoAlbumFilter.value = filter
+    }
+
+    fun refreshGalleryAndVaultIndex(remoteList: List<TelegramRemoteBackupSummary> = _remoteBackups.value) {
+        if (_isSyncingGallery.value) return
+        viewModelScope.launch {
+            _isSyncingGallery.value = true
+            try {
+                val localRuns = cloudDao.getBackupRunsList()
+                MediaIndexSyncEngine.syncVaultEntries(db, localRuns, remoteList)
+                MediaIndexSyncEngine.syncGalleryMediaIndex(context, vaultDao, galleryDao)
+                // Warm lightweight WebP thumbnails in background for the newest items
+                val newest = galleryDao.getPendingUploadItems().take(40)
+                val maxCache = settings.value.cacheLimitPreset.maxBytes
+                withContext(Dispatchers.IO) {
+                    newest.forEach { item ->
+                        if (item.thumbnailPath.isBlank() && item.localUri.isNotBlank()) {
+                            val file = ThumbnailHelper.getOrGenerateMediaThumbnail(
+                                context = context,
+                                mediaKey = item.mediaKey,
+                                localUriString = item.localUri,
+                                isVideo = item.isVideo,
+                                maxTotalCacheBytes = maxCache
+                            )
+                            if (file != null) galleryDao.updateThumbnail(item.mediaKey, file.absolutePath)
+                        }
+                    }
+                }
+                refreshStorageMetrics()
+            } finally {
+                _isSyncingGallery.value = false
+            }
+        }
+    }
+
+    fun updatePhotoBackupSchedule(schedule: PhotoBackupSchedule) {
+        viewModelScope.launch {
+            val s = settings.value
+            settingsRepo.setPhotoBackupSchedule(schedule)
+            DailyPhotosBackupWorker.schedule(
+                context = context,
+                schedule = schedule,
+                wifiOnly = s.photoBackupWifiOnly,
+                chargingOnly = s.photoBackupChargingOnly,
+                batteryNotLow = s.photoBackupBatteryNotLow
+            )
+            _uiNotice.value = if (schedule == PhotoBackupSchedule.OFF) "Daily photo auto-backup turned off"
+            else "Photo auto-backup scheduled: ${schedule.label}"
+        }
+    }
+
+    fun updatePhotoBackupWifiOnly(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setPhotoBackupWifiOnly(enabled)
+            val s = settings.value
+            DailyPhotosBackupWorker.schedule(context, s.photoBackupSchedule, enabled, s.photoBackupChargingOnly, s.photoBackupBatteryNotLow)
+        }
+    }
+
+    fun updatePhotoBackupChargingOnly(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setPhotoBackupChargingOnly(enabled)
+            val s = settings.value
+            DailyPhotosBackupWorker.schedule(context, s.photoBackupSchedule, s.photoBackupWifiOnly, enabled, s.photoBackupBatteryNotLow)
+        }
+    }
+
+    fun updatePhotoBackupBatteryNotLow(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setPhotoBackupBatteryNotLow(enabled)
+            val s = settings.value
+            DailyPhotosBackupWorker.schedule(context, s.photoBackupSchedule, s.photoBackupWifiOnly, s.photoBackupChargingOnly, enabled)
+        }
+    }
+
+    fun updatePhotoBackupFolders(csv: String) {
+        viewModelScope.launch { settingsRepo.setPhotoBackupFoldersCsv(csv) }
+    }
+
+    fun triggerPhotoBackupNow() {
+        val s = settings.value
+        if (!s.telegramLinked) {
+            _uiNotice.value = "Sign in to Telegram Saved Messages first."
+            return
+        }
+        if (s.sealedSchedulePassphrase.isBlank()) {
+            _uiNotice.value = "Run one backup with 'Save for scheduled backups' enabled first."
+            return
+        }
+        DailyPhotosBackupWorker.enqueueImmediate(context, s.photoBackupWifiOnly)
+        _uiNotice.value = "Queued background photo backup"
+    }
+
+    fun toggleGalleryFavorite(mediaKey: String, currentlyFavorite: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            galleryDao.setFavorite(mediaKey, !currentlyFavorite)
+        }
+    }
+
+    fun markItemsCloudOnlyAfterDelete(items: List<GalleryMediaEntity>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            items.forEach { galleryDao.markCloudOnly(it.mediaKey) }
+            _uiNotice.value = "Freed up device space for ${items.size} verified item(s)"
+        }
+    }
+
+    fun createVirtualCloudFolder(displayName: String, parentPath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val clean = displayName.trim().replace('/', '_')
+            if (clean.isEmpty()) return@launch
+            val path = if (parentPath == "/") "/$clean" else "${parentPath.trimEnd('/')}/$clean"
+            vaultDao.upsertFolder(CloudFolderEntity(folderPath = path, displayName = clean, parentPath = parentPath))
+            _uiNotice.value = "Created virtual folder: $clean"
+        }
+    }
+
+    fun renameCloudVaultEntry(entry: CloudVaultEntryEntity, newName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            vaultDao.rename(entry.backupId, newName.trim())
+            _uiNotice.value = "Renamed to $newName"
+        }
+    }
+
+    fun moveCloudVaultEntry(entry: CloudVaultEntryEntity, folderPath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            vaultDao.moveToFolder(entry.backupId, folderPath)
+            _uiNotice.value = "Moved to $folderPath"
+        }
+    }
+
+    fun toggleCloudVaultFavorite(entry: CloudVaultEntryEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            vaultDao.setFavorite(entry.backupId, !entry.isFavorite)
+        }
+    }
+
+    fun deleteCloudVaultEntries(entries: List<CloudVaultEntryEntity>) {
+        val s = settings.value
+        viewModelScope.launch {
+            entries.forEach { entry ->
+                val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
+                val msgIds = chunks.mapNotNull { it.telegramMessageId.takeIf { id -> id > 0L } }
+                telegramClient.deleteCloudBackup(
+                    backendBaseUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+                    sessionToken = s.telegramSessionToken,
+                    backupId = entry.backupId,
+                    messageIds = msgIds
+                )
+                vaultDao.deleteById(entry.backupId)
+                cloudDao.deleteBackupRun(entry.backupId)
+                cloudDao.deletePartsForBackup(entry.backupId)
+            }
+            _uiNotice.value = "Deleted ${entries.size} file(s) from Cloud Vault"
+            refreshRemoteBackups()
+        }
+    }
+
+    fun deleteLocalStorageItems(items: List<LocalStorageItem>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            var count = 0
+            items.forEach { item ->
+                val f = File(item.path)
+                if (f.exists() && runCatching { if (f.isDirectory) f.deleteRecursively() else f.delete() }.getOrDefault(false)) {
+                    count++
+                }
+            }
+            _uiNotice.value = "Deleted $count local item(s)"
+        }
+    }
+
+    fun dismissMediaViewer() { _activeMediaViewer.value = null }
+    fun closeAudioPlayer() { _audioPlayerState.value = null }
+
+    fun openLocalStorageItem(item: LocalStorageItem) {
+        val file = File(item.path)
+        if (!file.exists()) {
+            _uiNotice.value = "File no longer exists"
+            return
+        }
+        val uri = Uri.fromFile(file)
+        val mime = item.mimeType
+        val ext = item.name.substringAfterLast('.', "").lowercase()
+        when {
+            mime.startsWith("video/") -> {
+                _activeMediaViewer.value = ActiveMediaViewer.Video(item.name, uri, isTeleVaultStream = false)
+            }
+            mime.startsWith("audio/") -> {
+                _audioPlayerState.value = AudioPlayerState(item.name, "Local Storage", uri, isTeleVaultStream = false)
+            }
+            mime.startsWith("image/") -> {
+                _activeMediaViewer.value = ActiveMediaViewer.PhotoGallery(
+                    items = listOf(
+                        PhotoViewerItem(
+                            key = item.path,
+                            title = item.name,
+                            localUri = uri.toString(),
+                            thumbnailPath = "",
+                            cloudBackupId = "",
+                            sizeBytes = item.sizeBytes,
+                            dateTakenMillis = item.lastModifiedMillis,
+                            isFavorite = false,
+                            isCloudOnly = false
+                        )
+                    ),
+                    initialIndex = 0
+                )
+            }
+            ext == "pdf" -> _activeMediaViewer.value = ActiveMediaViewer.Pdf(item.name, file)
+            mime.startsWith("text/") || ext in setOf("json", "xml", "log", "md", "csv", "kt", "java", "py", "js", "ts", "yml", "yaml") -> {
+                _activeMediaViewer.value = ActiveMediaViewer.TextCode(item.name, file)
+            }
+            ext == "apk" -> installApk(item.path)
+            else -> _uiNotice.value = "Preview not supported for .$ext — upload or open externally"
+        }
+    }
+
+    fun openGalleryMediaItem(
+        item: GalleryMediaEntity,
+        currentList: List<GalleryMediaEntity>,
+        onNeedPassword: (CloudVaultEntryEntity) -> Unit
+    ) {
+        if (item.localUri.isNotBlank()) {
+            if (item.isVideo) {
+                _activeMediaViewer.value = ActiveMediaViewer.Video(item.displayName, Uri.parse(item.localUri), isTeleVaultStream = false)
+            } else {
+                val photoList = currentList.filter { !it.isVideo }.map {
+                    PhotoViewerItem(
+                        key = it.mediaKey,
+                        title = it.displayName,
+                        localUri = it.localUri,
+                        thumbnailPath = it.thumbnailPath,
+                        cloudBackupId = it.cloudBackupId,
+                        sizeBytes = it.sizeBytes,
+                        dateTakenMillis = it.dateTakenMillis,
+                        isFavorite = it.isFavorite,
+                        isCloudOnly = it.syncState == MediaSyncState.CLOUD_ONLY
+                    )
+                }
+                val idx = photoList.indexOfFirst { it.key == item.mediaKey }.coerceAtLeast(0)
+                _activeMediaViewer.value = ActiveMediaViewer.PhotoGallery(photoList, idx)
+            }
+            return
+        }
+        // Cloud-only media item — resolve CloudVaultEntryEntity and stream directly!
+        if (item.cloudBackupId.isNotBlank()) {
+            viewModelScope.launch {
+                val entry = vaultDao.getById(item.cloudBackupId)
+                if (entry == null) {
+                    _uiNotice.value = "Cloud entry metadata missing — pull to refresh"
+                    return@launch
+                }
+                if (sessionDecryptPassword.isNotBlank()) {
+                    openCloudVaultEntryWithPassword(entry, sessionDecryptPassword)
+                } else {
+                    onNeedPassword(entry)
+                }
+            }
+        }
+    }
+
+    fun openCloudVaultEntryWithPassword(entry: CloudVaultEntryEntity, password: String) {
+        sessionDecryptPassword = password
+        val s = settings.value
+        val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
+        if (chunks.isEmpty()) {
+            _uiNotice.value = "No cloud chunks found for ${entry.originalFileName}"
+            return
+        }
+        val mime = entry.mimeType
+        val ext = entry.originalFileName.substringAfterLast('.', "").lowercase()
+        val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
+
+        when {
+            mime.startsWith("video/") -> {
+                val streamUri = TeleVaultStreamRegistry.register(
+                    TeleVaultStreamSession(
+                        backupId = entry.backupId,
+                        originalFileName = entry.originalFileName,
+                        mimeType = mime,
+                        totalPlainSizeBytes = entry.totalPlainSizeBytes,
+                        chunks = chunks,
+                        backendUrl = backendUrl,
+                        sessionToken = s.telegramSessionToken,
+                        password = password.toCharArray(),
+                        maxCacheBytes = s.cacheLimitPreset.maxBytes
+                    )
+                )
+                _activeMediaViewer.value = ActiveMediaViewer.Video(
+                    title = entry.originalFileName,
+                    uri = streamUri,
+                    isTeleVaultStream = true,
+                    streamBackupId = entry.backupId
+                )
+            }
+            mime.startsWith("audio/") -> {
+                val streamUri = TeleVaultStreamRegistry.register(
+                    TeleVaultStreamSession(
+                        backupId = entry.backupId,
+                        originalFileName = entry.originalFileName,
+                        mimeType = mime,
+                        totalPlainSizeBytes = entry.totalPlainSizeBytes,
+                        chunks = chunks,
+                        backendUrl = backendUrl,
+                        sessionToken = s.telegramSessionToken,
+                        password = password.toCharArray(),
+                        maxCacheBytes = s.cacheLimitPreset.maxBytes
+                    )
+                )
+                _audioPlayerState.value = AudioPlayerState(
+                    title = entry.originalFileName,
+                    subtitle = "Encrypted Cloud Stream",
+                    uri = streamUri,
+                    isTeleVaultStream = true,
+                    streamBackupId = entry.backupId
+                )
+            }
+            mime.startsWith("image/") || ext == "pdf" || mime.startsWith("text/") ||
+                ext in setOf("json", "xml", "log", "md", "csv", "kt", "java", "py", "js", "ts", "yml", "yaml") -> {
+                viewModelScope.launch {
+                    _activeMediaViewer.value = ActiveMediaViewer.Preparing(entry.originalFileName, "Decrypting from Saved Messages...", 0, chunks.size)
+                    val res = TeleVaultStreamHelper.materializeToCacheFile(
+                        context = context,
+                        telegramClient = telegramClient,
+                        backendUrl = backendUrl,
+                        sessionToken = s.telegramSessionToken,
+                        backupId = entry.backupId,
+                        originalFileName = entry.originalFileName,
+                        chunks = chunks,
+                        password = password.toCharArray(),
+                        expectedSha256 = entry.sha256,
+                        parallelStreams = s.parallelDownloadStreams,
+                        maxCacheBytes = s.cacheLimitPreset.maxBytes
+                    ) { done, total, msg ->
+                        _activeMediaViewer.value = ActiveMediaViewer.Preparing(entry.originalFileName, msg, done, total)
+                    }
+                    res.onSuccess { file ->
+                        refreshStorageMetrics()
+                        _activeMediaViewer.value = when {
+                            mime.startsWith("image/") -> ActiveMediaViewer.PhotoGallery(
+                                items = listOf(
+                                    PhotoViewerItem(
+                                        key = entry.backupId,
+                                        title = entry.originalFileName,
+                                        localUri = Uri.fromFile(file).toString(),
+                                        thumbnailPath = "",
+                                        cloudBackupId = entry.backupId,
+                                        sizeBytes = file.length(),
+                                        dateTakenMillis = entry.createdAtMillis,
+                                        isFavorite = entry.isFavorite,
+                                        isCloudOnly = true
+                                    )
+                                ),
+                                initialIndex = 0
+                            )
+                            ext == "pdf" -> ActiveMediaViewer.Pdf(entry.originalFileName, file)
+                            else -> ActiveMediaViewer.TextCode(entry.originalFileName, file)
+                        }
+                    }.onFailure { err ->
+                        _activeMediaViewer.value = null
+                        _uiNotice.value = err.message ?: "Unable to decrypt file (check password)"
+                    }
+                }
+            }
+            else -> {
+                downloadCloudVaultEntryToDownloads(entry, password)
+            }
+        }
+    }
+
+    fun downloadCloudVaultEntryToDownloads(entry: CloudVaultEntryEntity, password: String) {
+        sessionDecryptPassword = password
+        val s = settings.value
+        val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
+        if (chunks.isEmpty()) {
+            _uiNotice.value = "No cloud chunks available for ${entry.originalFileName}"
+            return
+        }
+        viewModelScope.launch {
+            val outDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TeleVault").apply { mkdirs() }
+            val outFile = File(outDir, entry.originalFileName)
+            _cloudProgress.value = CloudBackupProgressState(
+                isRunning = true,
+                backupId = entry.backupId,
+                originalFileName = entry.originalFileName,
+                stage = CloudTransferStage.DOWNLOADING_PARTS,
+                phaseLabel = "Starting ${s.parallelDownloadStreams}-stream parallel download...",
+                totalParts = chunks.size,
+                totalBytes = entry.totalPlainSizeBytes
+            )
+            val res = ParallelChunkDownloader.downloadDecryptAndMerge(
+                context = context,
+                telegramClient = telegramClient,
+                backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+                sessionToken = s.telegramSessionToken,
+                backupId = entry.backupId,
+                chunks = chunks,
+                password = password.toCharArray(),
+                outputFile = outFile,
+                expectedPlainSha256 = entry.sha256,
+                parallelStreams = s.parallelDownloadStreams,
+                maxCacheBytes = s.cacheLimitPreset.maxBytes
+            ) { done, total, statusText ->
+                _cloudProgress.value = _cloudProgress.value.copy(
+                    isRunning = true,
+                    completedParts = done,
+                    totalParts = total,
+                    phaseLabel = statusText,
+                    progressFraction = if (total > 0) done.toFloat() / total.toFloat() else 0f
+                )
+            }
+            res.onSuccess { merged ->
+                _cloudProgress.value = CloudBackupProgressState()
+                refreshStorageMetrics()
+                _uiNotice.value = "Saved & verified: Downloads/TeleVault/${merged.name}"
+            }.onFailure { err ->
+                _cloudProgress.value = _cloudProgress.value.copy(
+                    isRunning = false,
+                    stage = CloudTransferStage.FAILED,
+                    errorMessage = err.message
+                )
+                _uiNotice.value = err.message ?: "Download & auto-merge failed"
             }
         }
     }

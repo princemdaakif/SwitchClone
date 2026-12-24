@@ -55,6 +55,7 @@ import com.televault.aakif.backup.CloudBackupProgressState
 import com.televault.aakif.backup.ShizukuEngineStatus
 import com.televault.aakif.data.local.CloudBackupRunEntity
 import com.televault.aakif.data.local.CloudRestoreRunEntity
+import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.data.model.ThemeMode
 import com.televault.aakif.ui.components.CloudLiveProgressBanner
 import com.televault.aakif.ui.components.DriveEmptyState
@@ -93,8 +94,10 @@ fun HomeScreen(
     cloudProgress: CloudBackupProgressState,
     themeMode: ThemeMode,
     missingCorePermissionsCount: Int,
+    photoBackupSchedule: PhotoBackupSchedule = PhotoBackupSchedule.OFF,
     onBackUpNowClick: () -> Unit,
     onOpenDriveClick: () -> Unit,
+    onOpenPhotosClick: () -> Unit = {},
     onOpenBackupsClick: () -> Unit,
     onConnectTelegramClick: () -> Unit,
     onOpenPermissionsClick: () -> Unit,
@@ -340,10 +343,52 @@ fun HomeScreen(
                                 ) {
                                     Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Drive")
+                                    Text("Files")
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Daily Photo Auto-Backup Status Pill
+            item {
+                TactileCard(
+                    onClick = onOpenPhotosClick,
+                    modifier = Modifier.testTag("home_daily_photo_backup_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Daily Photo Auto-Backup",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (photoBackupSchedule == PhotoBackupSchedule.OFF) {
+                                    "Tap to open Photos timeline & enable daily sync"
+                                } else {
+                                    "Active: ${photoBackupSchedule.label} • SHA-256 dedup enabled"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TactileStampPill(
+                            text = if (photoBackupSchedule == PhotoBackupSchedule.OFF) "Off" else photoBackupSchedule.label,
+                            backgroundColor = if (photoBackupSchedule == PhotoBackupSchedule.OFF) {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            } else MintSuccess.copy(alpha = 0.14f),
+                            contentColor = if (photoBackupSchedule == PhotoBackupSchedule.OFF) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else MintSuccess
+                        )
                     }
                 }
             }

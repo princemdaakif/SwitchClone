@@ -1,9 +1,11 @@
 package com.televault.aakif.data.local
 
 import android.content.Context
+import androidx.paging.PagingSource
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -103,6 +105,75 @@ data class SafFolderEntity(
     val addedAtMillis: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "cloud_vault_entries",
+    indices = [
+        Index(value = ["virtualFolderPath"]),
+        Index(value = ["categoryId"]),
+        Index(value = ["dateModifiedMillis"]),
+        Index(value = ["sha256"])
+    ]
+)
+data class CloudVaultEntryEntity(
+    @PrimaryKey val backupId: String,
+    val originalFileName: String,
+    val virtualFolderPath: String = "/",
+    val mimeType: String = "application/octet-stream",
+    val categoryId: String = "FULL_DEVICE_BACKUP",
+    val totalPlainSizeBytes: Long = 0L,
+    val totalEncryptedSizeBytes: Long = 0L,
+    val sha256: String = "",
+    val chunkCount: Int = 1,
+    val chunkManifestJson: String = "[]",
+    val thumbnailLocalPath: String = "",
+    val thumbnailTelegramFileId: String = "",
+    val mediaDurationMs: Long = 0L,
+    val mediaWidth: Int = 0,
+    val mediaHeight: Int = 0,
+    val isFavorite: Boolean = false,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val dateModifiedMillis: Long = System.currentTimeMillis(),
+    val deviceId: String = "",
+    val verificationStatus: String = "VERIFIED"
+)
+
+@Entity(
+    tableName = "gallery_media_index",
+    indices = [
+        Index(value = ["dateTakenMillis"]),
+        Index(value = ["bucketName"]),
+        Index(value = ["syncState"]),
+        Index(value = ["sha256"])
+    ]
+)
+data class GalleryMediaEntity(
+    @PrimaryKey val mediaKey: String,
+    val displayName: String,
+    val bucketName: String = "Camera",
+    val localUri: String = "",
+    val localPath: String = "",
+    val cloudBackupId: String = "",
+    val mimeType: String = "image/jpeg",
+    val isVideo: Boolean = false,
+    val sizeBytes: Long = 0L,
+    val durationMs: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val dateTakenMillis: Long = 0L,
+    val sha256: String = "",
+    val syncState: String = "LOCAL_ONLY", // LOCAL_ONLY, UPLOADING, BACKED_UP, CLOUD_ONLY
+    val thumbnailPath: String = "",
+    val isFavorite: Boolean = false
+)
+
+@Entity(tableName = "cloud_virtual_folders")
+data class CloudFolderEntity(
+    @PrimaryKey val folderPath: String,
+    val displayName: String,
+    val parentPath: String = "/",
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface TransferHistoryDao {
     @Query("SELECT * FROM transfer_history ORDER BY timestampMillis DESC")
@@ -184,6 +255,90 @@ interface CloudBackupDao {
     suspend fun deleteSafFolder(treeUri: String)
 }
 
+@Dao
+interface CloudVaultDao {
+    @Query("SELECT * FROM cloud_vault_entries ORDER BY dateModifiedMillis DESC")
+    fun observeAll(): Flow<List<CloudVaultEntryEntity>>
+
+    @Query("SELECT * FROM cloud_vault_entries ORDER BY dateModifiedMillis DESC")
+    fun pagingAll(): PagingSource<Int, CloudVaultEntryEntity>
+
+    @Query("SELECT * FROM cloud_vault_entries WHERE backupId = :backupId LIMIT 1")
+    suspend fun getById(backupId: String): CloudVaultEntryEntity?
+
+    @Query("SELECT * FROM cloud_vault_entries WHERE sha256 = :sha AND sha256 != '' LIMIT 1")
+    suspend fun findBySha256(sha: String): CloudVaultEntryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entries: List<CloudVaultEntryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: CloudVaultEntryEntity)
+
+    @Query("UPDATE cloud_vault_entries SET originalFileName = :newName, dateModifiedMillis = :now WHERE backupId = :backupId")
+    suspend fun rename(backupId: String, newName: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE cloud_vault_entries SET virtualFolderPath = :folderPath WHERE backupId = :backupId")
+    suspend fun moveToFolder(backupId: String, folderPath: String)
+
+    @Query("UPDATE cloud_vault_entries SET isFavorite = :favorite WHERE backupId = :backupId")
+    suspend fun setFavorite(backupId: String, favorite: Boolean)
+
+    @Query("UPDATE cloud_vault_entries SET thumbnailLocalPath = :path WHERE backupId = :backupId")
+    suspend fun updateThumbnailPath(backupId: String, path: String)
+
+    @Query("DELETE FROM cloud_vault_entries WHERE backupId = :backupId")
+    suspend fun deleteById(backupId: String)
+
+    @Query("SELECT * FROM cloud_virtual_folders ORDER BY displayName ASC")
+    fun observeFolders(): Flow<List<CloudFolderEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFolder(folder: CloudFolderEntity)
+
+    @Query("DELETE FROM cloud_virtual_folders WHERE folderPath = :path")
+    suspend fun deleteFolder(path: String)
+}
+
+@Dao
+interface GalleryMediaDao {
+    @Query("SELECT * FROM gallery_media_index ORDER BY dateTakenMillis DESC")
+    fun observeAll(): Flow<List<GalleryMediaEntity>>
+
+    @Query("SELECT * FROM gallery_media_index ORDER BY dateTakenMillis DESC")
+    fun pagingAll(): PagingSource<Int, GalleryMediaEntity>
+
+    @Query("SELECT * FROM gallery_media_index WHERE syncState = 'BACKED_UP' AND localUri != '' ORDER BY dateTakenMillis ASC")
+    suspend fun getVerifiedBackedUpLocalItems(): List<GalleryMediaEntity>
+
+    @Query("SELECT * FROM gallery_media_index WHERE syncState = 'LOCAL_ONLY' ORDER BY dateTakenMillis DESC")
+    suspend fun getPendingUploadItems(): List<GalleryMediaEntity>
+
+    @Query("SELECT * FROM gallery_media_index WHERE mediaKey = :key LIMIT 1")
+    suspend fun getByKey(key: String): GalleryMediaEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<GalleryMediaEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: GalleryMediaEntity)
+
+    @Query("UPDATE gallery_media_index SET syncState = :state, cloudBackupId = :backupId, sha256 = :sha WHERE mediaKey = :key")
+    suspend fun updateSyncStatus(key: String, state: String, backupId: String, sha: String)
+
+    @Query("UPDATE gallery_media_index SET thumbnailPath = :path WHERE mediaKey = :key")
+    suspend fun updateThumbnail(key: String, path: String)
+
+    @Query("UPDATE gallery_media_index SET isFavorite = :fav WHERE mediaKey = :key")
+    suspend fun setFavorite(key: String, fav: Boolean)
+
+    @Query("UPDATE gallery_media_index SET localUri = '', localPath = '', syncState = 'CLOUD_ONLY' WHERE mediaKey = :key")
+    suspend fun markCloudOnly(key: String)
+
+    @Query("DELETE FROM gallery_media_index WHERE mediaKey = :key")
+    suspend fun deleteByKey(key: String)
+}
+
 @Database(
     entities = [
         TransferHistoryEntity::class,
@@ -191,14 +346,19 @@ interface CloudBackupDao {
         CloudBackupPartEntity::class,
         CloudRestoreRunEntity::class,
         IncrementalFileIndexEntity::class,
-        SafFolderEntity::class
+        SafFolderEntity::class,
+        CloudVaultEntryEntity::class,
+        GalleryMediaEntity::class,
+        CloudFolderEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun transferHistoryDao(): TransferHistoryDao
     abstract fun cloudBackupDao(): CloudBackupDao
+    abstract fun cloudVaultDao(): CloudVaultDao
+    abstract fun galleryMediaDao(): GalleryMediaDao
 
     companion object {
         @Volatile
@@ -299,6 +459,83 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cloud_vault_entries` (
+                        `backupId` TEXT NOT NULL,
+                        `originalFileName` TEXT NOT NULL,
+                        `virtualFolderPath` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `categoryId` TEXT NOT NULL,
+                        `totalPlainSizeBytes` INTEGER NOT NULL,
+                        `totalEncryptedSizeBytes` INTEGER NOT NULL,
+                        `sha256` TEXT NOT NULL,
+                        `chunkCount` INTEGER NOT NULL,
+                        `chunkManifestJson` TEXT NOT NULL,
+                        `thumbnailLocalPath` TEXT NOT NULL,
+                        `thumbnailTelegramFileId` TEXT NOT NULL,
+                        `mediaDurationMs` INTEGER NOT NULL,
+                        `mediaWidth` INTEGER NOT NULL,
+                        `mediaHeight` INTEGER NOT NULL,
+                        `isFavorite` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `dateModifiedMillis` INTEGER NOT NULL,
+                        `deviceId` TEXT NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`backupId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cloud_vault_entries_virtualFolderPath` ON `cloud_vault_entries` (`virtualFolderPath`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cloud_vault_entries_categoryId` ON `cloud_vault_entries` (`categoryId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cloud_vault_entries_dateModifiedMillis` ON `cloud_vault_entries` (`dateModifiedMillis`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cloud_vault_entries_sha256` ON `cloud_vault_entries` (`sha256`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `gallery_media_index` (
+                        `mediaKey` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `bucketName` TEXT NOT NULL,
+                        `localUri` TEXT NOT NULL,
+                        `localPath` TEXT NOT NULL,
+                        `cloudBackupId` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `isVideo` INTEGER NOT NULL,
+                        `sizeBytes` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `width` INTEGER NOT NULL,
+                        `height` INTEGER NOT NULL,
+                        `dateTakenMillis` INTEGER NOT NULL,
+                        `sha256` TEXT NOT NULL,
+                        `syncState` TEXT NOT NULL,
+                        `thumbnailPath` TEXT NOT NULL,
+                        `isFavorite` INTEGER NOT NULL,
+                        PRIMARY KEY(`mediaKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_gallery_media_index_dateTakenMillis` ON `gallery_media_index` (`dateTakenMillis`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_gallery_media_index_bucketName` ON `gallery_media_index` (`bucketName`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_gallery_media_index_syncState` ON `gallery_media_index` (`syncState`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_gallery_media_index_sha256` ON `gallery_media_index` (`sha256`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cloud_virtual_folders` (
+                        `folderPath` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `parentPath` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`folderPath`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -306,7 +543,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "televault_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

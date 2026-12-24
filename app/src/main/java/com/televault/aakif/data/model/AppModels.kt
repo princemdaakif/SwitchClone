@@ -34,3 +34,56 @@ enum class DriveViewMode {
     LIST,
     GRID
 }
+
+enum class FileManagerSource(val label: String) {
+    CLOUD("Cloud Drive"),
+    DEVICE("Device Storage")
+}
+
+enum class FileCategoryFilter(val label: String) {
+    ALL("All"),
+    IMAGES("Images"),
+    VIDEOS("Videos"),
+    AUDIO("Audio"),
+    DOCUMENTS("Documents"),
+    APKS("APKs"),
+    ARCHIVES("Archives"),
+    BACKUPS("Backups")
+}
+
+enum class FileSortField(val label: String) {
+    DATE("Date Modified"),
+    NAME("Name"),
+    SIZE("Size"),
+    TYPE("Type")
+}
+
+enum class PhotoAlbumFilter(val label: String) {
+    ALL("All"),
+    CAMERA("Camera"),
+    VIDEOS("Videos"),
+    SCREENSHOTS("Screenshots"),
+    WHATSAPP("WhatsApp"),
+    FAVORITES("Favorites"),
+    CLOUD_ONLY("Cloud-Only")
+}
+
+enum class PhotoBackupSchedule(val label: String, val intervalHours: Long) {
+    OFF("Off", 0L),
+    DAILY("Daily", 24L),
+    EVERY_6_HOURS("Every 6 Hours", 6L),
+    INSTANT_WIFI("Instant on Wi-Fi", 1L)
+}
+
+enum class CacheLimitPreset(val label: String, val maxBytes: Long) {
+    MB_250("250 MB", 250L * 1024L * 1024L),
+    MB_500("500 MB", 500L * 1024L * 1024L),
+    GB_1("1 GB", 1024L * 1024L * 1024L)
+}
+
+object MediaSyncState {
+    const val LOCAL_ONLY = "LOCAL_ONLY"
+    const val UPLOADING = "UPLOADING"
+    const val BACKED_UP = "BACKED_UP"
+    const val CLOUD_ONLY = "CLOUD_ONLY"
+}

@@ -1,0 +1,698 @@
+package com.televault.aakif.ui.screens
+
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.televault.aakif.data.local.GalleryMediaEntity
+import com.televault.aakif.data.local.AppSettings
+import com.televault.aakif.data.model.MediaSyncState
+import com.televault.aakif.data.model.PhotoAlbumFilter
+import com.televault.aakif.data.model.PhotoBackupSchedule
+import com.televault.aakif.util.Formatters
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private sealed class TimelineSlot {
+    data class Header(val label: String, val count: Int) : TimelineSlot()
+    data class MediaTile(val entity: GalleryMediaEntity, val indexInFiltered: Int) : TimelineSlot()
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PhotosGalleryScreen(
+    settings: AppSettings,
+    mediaItems: List<GalleryMediaEntity>,
+    isSyncing: Boolean,
+    albumFilter: PhotoAlbumFilter,
+    onSelectAlbum: (PhotoAlbumFilter) -> Unit,
+    onRefreshGallery: () -> Unit,
+    onOpenMedia: (GalleryMediaEntity, List<GalleryMediaEntity>) -> Unit,
+    onTriggerBackupNow: () -> Unit,
+    onUpdatePhotoSchedule: (PhotoBackupSchedule) -> Unit,
+    onUpdatePhotoWifiOnly: (Boolean) -> Unit,
+    onUpdatePhotoChargingOnly: (Boolean) -> Unit,
+    onUpdatePhotoBatteryNotLow: (Boolean) -> Unit,
+    onUpdatePhotoFolders: (String) -> Unit,
+    onRequestFreeUpSpace: (List<GalleryMediaEntity>) -> Unit
+) {
+    var columnCount by remember { mutableIntStateOf(3) }
+    var showAutoBackupSheet by remember { mutableStateOf(false) }
+    var showFreeSpaceSheet by remember { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
+
+    val filtered = remember(mediaItems, albumFilter) {
+        when (albumFilter) {
+            PhotoAlbumFilter.ALL -> mediaItems
+            PhotoAlbumFilter.CAMERA -> mediaItems.filter { it.bucketName.contains("camera", ignoreCase = true) }
+            PhotoAlbumFilter.VIDEOS -> mediaItems.filter { it.isVideo }
+            PhotoAlbumFilter.SCREENSHOTS -> mediaItems.filter { it.bucketName.contains("screenshot", ignoreCase = true) }
+            PhotoAlbumFilter.WHATSAPP -> mediaItems.filter { it.bucketName.contains("whatsapp", ignoreCase = true) }
+            PhotoAlbumFilter.FAVORITES -> mediaItems.filter { it.isFavorite }
+            PhotoAlbumFilter.CLOUD_ONLY -> mediaItems.filter { it.syncState == MediaSyncState.CLOUD_ONLY }
+        }
+    }
+
+    val timelineSlots = remember(filtered) {
+        val fmt = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+        val todayFmt = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+        val todayKey = todayFmt.format(Date())
+        val grouped = filtered.groupBy { entity ->
+            val ts = entity.dateTakenMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            if (todayFmt.format(Date(ts)) == todayKey) "Today" else fmt.format(Date(ts))
+        }
+        val slots = ArrayList<TimelineSlot>(filtered.size + grouped.size)
+        var runningIndex = 0
+        for ((header, items) in grouped) {
+            slots += TimelineSlot.Header(header, items.size)
+            for (item in items) {
+                slots += TimelineSlot.MediaTile(item, runningIndex++)
+            }
+        }
+        slots
+    }
+
+    val backedUpLocalItems = remember(mediaItems) {
+        mediaItems.filter { it.syncState == MediaSyncState.BACKED_UP && it.localUri.isNotBlank() }
+    }
+    val recoverableBytes = remember(backedUpLocalItems) { backedUpLocalItems.sumOf { it.sizeBytes } }
+
+    val backedUpCount = remember(mediaItems) {
+        mediaItems.count { it.syncState == MediaSyncState.BACKED_UP || it.syncState == MediaSyncState.CLOUD_ONLY }
+    }
+
+    val currentScrubMonth by remember {
+        derivedStateOf {
+            val firstVisible = gridState.firstVisibleItemIndex
+            timelineSlots.getOrNull(firstVisible)?.let { slot ->
+                when (slot) {
+                    is TimelineSlot.Header -> slot.label
+                    is TimelineSlot.MediaTile -> {
+                        val ts = slot.entity.dateTakenMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                        SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(Date(ts))
+                    }
+                }
+            }.orEmpty()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+    ) {
+        // Header Bar
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Photos",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "$backedUpCount backed up • ${mediaItems.size} indexed",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(
+                onClick = { showFreeSpaceSheet = true },
+                modifier = Modifier.testTag("photos_free_space_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CleaningServices,
+                    contentDescription = "Free up space",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(
+                onClick = { showAutoBackupSheet = true },
+                modifier = Modifier.testTag("photos_auto_backup_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoMode,
+                    contentDescription = "Daily auto-backup settings",
+                    tint = if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF) {
+                        MaterialTheme.colorScheme.primary
+                    } else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(
+                onClick = { columnCount = if (columnCount >= 5) 2 else columnCount + 1 },
+                modifier = Modifier.testTag("photos_grid_toggle")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GridView,
+                    contentDescription = "Change grid columns ($columnCount)",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(
+                onClick = onRefreshGallery,
+                modifier = Modifier.testTag("photos_refresh_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Refresh gallery",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Daily Auto-Backup Status Banner
+        Surface(
+            color = if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF && settings.telegramLinked) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            } else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .clickable { showAutoBackupSheet = true }
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Icon(
+                    imageVector = if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF) Icons.Rounded.CloudDone else Icons.Rounded.CloudUpload,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (settings.photoBackupSchedule == PhotoBackupSchedule.OFF) {
+                            "Daily Auto-Backup is off"
+                        } else {
+                            "Auto-Backup: ${settings.photoBackupSchedule.label}" + if (settings.photoBackupWifiOnly) " • Wi-Fi" else ""
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (settings.lastPhotoSyncMillis > 0L) {
+                            "Last sync: ${Formatters.formatTimestamp(settings.lastPhotoSyncMillis)}"
+                        } else "Tap to configure automated photo backup rules",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = "Rules",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Albums Filter Bar
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+        ) {
+            PhotoAlbumFilter.entries.forEach { album ->
+                FilterChip(
+                    selected = album == albumFilter,
+                    onClick = { onSelectAlbum(album) },
+                    label = { Text(album.label, maxLines = 1) },
+                    modifier = Modifier.testTag("photo_album_${album.name.lowercase()}")
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // Timeline Grid with Pinch-to-Zoom Columns + Scrub Indicator
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    var cumulativeZoom = 1f
+                    detectTransformGestures { _, _, zoom, _ ->
+                        cumulativeZoom *= zoom
+                        if (cumulativeZoom > 1.25f) {
+                            columnCount = (columnCount - 1).coerceAtLeast(2)
+                            cumulativeZoom = 1f
+                        } else if (cumulativeZoom < 0.78f) {
+                            columnCount = (columnCount + 1).coerceAtMost(5)
+                            cumulativeZoom = 1f
+                        }
+                    }
+                }
+        ) {
+            if (filtered.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhotoLibrary,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.size(56.dp)
+                        )
+                        Text(
+                            text = if (isSyncing) "Indexing your timeline..." else "No photos or videos here",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Grant media access or connect Telegram Saved Messages to view local and cloud memories together.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(onClick = onRefreshGallery) {
+                            Text("Scan Timeline")
+                        }
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(columnCount),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(
+                        items = timelineSlots,
+                        key = { slot ->
+                            when (slot) {
+                                is TimelineSlot.Header -> "hdr_${slot.label}"
+                                is TimelineSlot.MediaTile -> slot.entity.mediaKey
+                            }
+                        },
+                        span = { slot ->
+                            when (slot) {
+                                is TimelineSlot.Header -> GridItemSpan(maxLineSpan)
+                                is TimelineSlot.MediaTile -> GridItemSpan(1)
+                            }
+                        }
+                    ) { slot ->
+                        when (slot) {
+                            is TimelineSlot.Header -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = slot.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "${slot.count}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            is TimelineSlot.MediaTile -> {
+                                val entity = slot.entity
+                                val thumbModel: Any = when {
+                                    entity.thumbnailPath.isNotBlank() && File(entity.thumbnailPath).exists() -> File(entity.thumbnailPath)
+                                    entity.localUri.isNotBlank() -> Uri.parse(entity.localUri)
+                                    else -> ""
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .clickable { onOpenMedia(entity, filtered) }
+                                ) {
+                                    if (thumbModel != "") {
+                                        AsyncImage(
+                                            model = thumbModel,
+                                            contentDescription = entity.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CloudQueue,
+                                                contentDescription = "Cloud media",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
+                                    // Video duration badge
+                                    if (entity.isVideo) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(Color.Black.copy(alpha = 0.62f))
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            if (entity.durationMs > 0L) {
+                                                Text(
+                                                    text = formatMediaDuration(entity.durationMs),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Favorite heart badge
+                                    if (entity.isFavorite) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Favorite,
+                                            contentDescription = "Favorite",
+                                            tint = Color(0xFFFF4D6D),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(4.dp)
+                                                .size(14.dp)
+                                        )
+                                    }
+
+                                    // Sync Status Badge (Backed Up / Uploading / Cloud-Only)
+                                    val badgeIcon = when (entity.syncState) {
+                                        MediaSyncState.BACKED_UP -> Icons.Outlined.CloudDone
+                                        MediaSyncState.UPLOADING -> Icons.Outlined.CloudUpload
+                                        MediaSyncState.CLOUD_ONLY -> Icons.Rounded.CloudQueue
+                                        else -> Icons.Outlined.CloudOff
+                                    }
+                                    val badgeTint = when (entity.syncState) {
+                                        MediaSyncState.BACKED_UP -> Color(0xFF4ADE80)
+                                        MediaSyncState.UPLOADING -> Color(0xFF38BDF8)
+                                        MediaSyncState.CLOUD_ONLY -> Color(0xFF60A5FA)
+                                        else -> Color.White.copy(alpha = 0.65f)
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(4.dp)
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.48f))
+                                    ) {
+                                        Icon(
+                                            imageVector = badgeIcon,
+                                            contentDescription = entity.syncState,
+                                            tint = badgeTint,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Fast scroll month pill indicator
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = gridState.isScrollInProgress && currentScrubMonth.isNotBlank(),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 12.dp, end = 12.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = currentScrubMonth,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Daily Auto-Backup Rules Bottom Sheet
+    if (showAutoBackupSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAutoBackupSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                Text(
+                    text = "Daily Photo Auto-Backup",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Automatically encrypt and upload new photos & videos to Telegram Saved Messages with SHA-256 deduplication.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text("Schedule", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    PhotoBackupSchedule.entries.forEach { preset ->
+                        FilterChip(
+                            selected = settings.photoBackupSchedule == preset,
+                            onClick = { onUpdatePhotoSchedule(preset) },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+
+                RuleToggleRow("Wi-Fi only", "Pause uploads on metered cellular data", settings.photoBackupWifiOnly, onUpdatePhotoWifiOnly)
+                RuleToggleRow("While charging only", "Protect battery during large video uploads", settings.photoBackupChargingOnly, onUpdatePhotoChargingOnly)
+                RuleToggleRow("Battery not low", "Pause when battery saver level is reached", settings.photoBackupBatteryNotLow, onUpdatePhotoBatteryNotLow)
+
+                val activeFolders = remember(settings.photoBackupFoldersCsv) {
+                    settings.photoBackupFoldersCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                }
+                val availableFolders = listOf("Camera", "Screenshots", "Pictures", "Movies", "WhatsApp", "Download")
+                Text("Included Folders", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    availableFolders.forEach { folder ->
+                        val isOn = activeFolders.any { it.equals(folder, ignoreCase = true) }
+                        FilterChip(
+                            selected = isOn,
+                            onClick = {
+                                val next = activeFolders.toMutableSet()
+                                if (isOn) next.removeAll { it.equals(folder, ignoreCase = true) } else next.add(folder)
+                                onUpdatePhotoFolders(next.joinToString(","))
+                            },
+                            label = { Text(folder) }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { showAutoBackupSheet = false },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Done") }
+                    Button(
+                        onClick = {
+                            showAutoBackupSheet = false
+                            onTriggerBackupNow()
+                        },
+                        enabled = settings.telegramLinked,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Back Up Now") }
+                }
+            }
+        }
+    }
+
+    // Safe "Free Up Space" Bottom Sheet
+    if (showFreeSpaceSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFreeSpaceSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                Text(
+                    text = "Free Up Device Space",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Only removes local copies of photos & videos verified as BACKED UP in your Telegram Saved Messages vault. Cloud-Only copies remain streamable anytime.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = Formatters.formatBytes(recoverableBytes),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "${backedUpLocalItems.size} verified backed-up item(s) eligible to remove locally",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { showFreeSpaceSheet = false },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Cancel") }
+                    Button(
+                        onClick = {
+                            showFreeSpaceSheet = false
+                            onRequestFreeUpSpace(backedUpLocalItems)
+                        },
+                        enabled = backedUpLocalItems.isNotEmpty(),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Free Up Space") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RuleToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

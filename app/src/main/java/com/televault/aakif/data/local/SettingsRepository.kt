@@ -17,6 +17,8 @@ import com.televault.aakif.backup.BackupScheduleMode
 import com.televault.aakif.backup.KeystorePassphraseVault
 import com.televault.aakif.backup.TelegramChunkPreset
 import com.televault.aakif.data.model.AppLanguage
+import com.televault.aakif.data.model.CacheLimitPreset
+import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.data.model.ThemeAccentPreset
 import com.televault.aakif.data.model.ThemeMode
 import com.televault.aakif.util.Formatters
@@ -67,7 +69,15 @@ data class AppSettings(
     val backupPasswordVerifierHex: String = "",
     val lastBackupTimestampMillis: Long = 0L,
     val lastBackupSummary: String = "",
-    val cloudStorageUsedBytes: Long = 0L
+    val cloudStorageUsedBytes: Long = 0L,
+    val photoBackupSchedule: PhotoBackupSchedule = PhotoBackupSchedule.OFF,
+    val photoBackupWifiOnly: Boolean = true,
+    val photoBackupChargingOnly: Boolean = false,
+    val photoBackupBatteryNotLow: Boolean = true,
+    val photoBackupFoldersCsv: String = "Camera,Screenshots,Pictures,Movies",
+    val lastPhotoSyncMillis: Long = 0L,
+    val cacheLimitPreset: CacheLimitPreset = CacheLimitPreset.MB_500,
+    val parallelDownloadStreams: Int = 3
 ) {
     val hasEncryptionPasswordConfigured: Boolean
         get() = backupPasswordVerifierHex.isNotBlank()
@@ -118,6 +128,14 @@ class SettingsRepository(private val context: Context) {
         val LAST_BACKUP_TS = longPreferencesKey("last_backup_ts")
         val LAST_BACKUP_SUMMARY = stringPreferencesKey("last_backup_summary")
         val CLOUD_STORAGE_USED_BYTES = longPreferencesKey("cloud_storage_used_bytes")
+        val PHOTO_BACKUP_SCHEDULE = stringPreferencesKey("photo_backup_schedule")
+        val PHOTO_BACKUP_WIFI_ONLY = booleanPreferencesKey("photo_backup_wifi_only")
+        val PHOTO_BACKUP_CHARGING_ONLY = booleanPreferencesKey("photo_backup_charging_only")
+        val PHOTO_BACKUP_BATTERY_NOT_LOW = booleanPreferencesKey("photo_backup_battery_not_low")
+        val PHOTO_BACKUP_FOLDERS_CSV = stringPreferencesKey("photo_backup_folders_csv")
+        val LAST_PHOTO_SYNC_MS = longPreferencesKey("last_photo_sync_ms")
+        val CACHE_LIMIT_PRESET = stringPreferencesKey("cache_limit_preset")
+        val PARALLEL_DOWNLOAD_STREAMS = intPreferencesKey("parallel_download_streams")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -131,6 +149,12 @@ class SettingsRepository(private val context: Context) {
             .getOrDefault(BackupScheduleMode.OFF)
         val chunkPreset = runCatching { TelegramChunkPreset.valueOf(prefs[Keys.TG_CHUNK_PRESET] ?: TelegramChunkPreset.SAFE_16MB.name) }
             .getOrDefault(TelegramChunkPreset.SAFE_16MB)
+        val photoSchedule = runCatching {
+            PhotoBackupSchedule.valueOf(prefs[Keys.PHOTO_BACKUP_SCHEDULE] ?: PhotoBackupSchedule.OFF.name)
+        }.getOrDefault(PhotoBackupSchedule.OFF)
+        val cacheLimit = runCatching {
+            CacheLimitPreset.valueOf(prefs[Keys.CACHE_LIMIT_PRESET] ?: CacheLimitPreset.MB_500.name)
+        }.getOrDefault(CacheLimitPreset.MB_500)
 
         val sealedToken = prefs[Keys.TG_SEALED_SESSION_TOKEN] ?: prefs[Keys.TG_SESSION_TOKEN_LEGACY] ?: ""
         val unsealedSessionToken = KeystorePassphraseVault.unsealSessionToken(sealedToken)
@@ -177,7 +201,15 @@ class SettingsRepository(private val context: Context) {
             backupPasswordVerifierHex = prefs[Keys.BACKUP_PW_VERIFIER] ?: "",
             lastBackupTimestampMillis = prefs[Keys.LAST_BACKUP_TS] ?: 0L,
             lastBackupSummary = prefs[Keys.LAST_BACKUP_SUMMARY] ?: "",
-            cloudStorageUsedBytes = prefs[Keys.CLOUD_STORAGE_USED_BYTES] ?: 0L
+            cloudStorageUsedBytes = prefs[Keys.CLOUD_STORAGE_USED_BYTES] ?: 0L,
+            photoBackupSchedule = photoSchedule,
+            photoBackupWifiOnly = prefs[Keys.PHOTO_BACKUP_WIFI_ONLY] ?: true,
+            photoBackupChargingOnly = prefs[Keys.PHOTO_BACKUP_CHARGING_ONLY] ?: false,
+            photoBackupBatteryNotLow = prefs[Keys.PHOTO_BACKUP_BATTERY_NOT_LOW] ?: true,
+            photoBackupFoldersCsv = prefs[Keys.PHOTO_BACKUP_FOLDERS_CSV] ?: "Camera,Screenshots,Pictures,Movies",
+            lastPhotoSyncMillis = prefs[Keys.LAST_PHOTO_SYNC_MS] ?: 0L,
+            cacheLimitPreset = cacheLimit,
+            parallelDownloadStreams = (prefs[Keys.PARALLEL_DOWNLOAD_STREAMS] ?: 3).coerceIn(2, 4)
         )
     }
 
@@ -279,6 +311,38 @@ class SettingsRepository(private val context: Context) {
             it[Keys.LAST_BACKUP_SUMMARY] = summary
             it[Keys.CLOUD_STORAGE_USED_BYTES] = totalBytes
         }
+    }
+
+    suspend fun setPhotoBackupSchedule(schedule: PhotoBackupSchedule) {
+        context.dataStore.edit { it[Keys.PHOTO_BACKUP_SCHEDULE] = schedule.name }
+    }
+
+    suspend fun setPhotoBackupWifiOnly(wifiOnly: Boolean) {
+        context.dataStore.edit { it[Keys.PHOTO_BACKUP_WIFI_ONLY] = wifiOnly }
+    }
+
+    suspend fun setPhotoBackupChargingOnly(chargingOnly: Boolean) {
+        context.dataStore.edit { it[Keys.PHOTO_BACKUP_CHARGING_ONLY] = chargingOnly }
+    }
+
+    suspend fun setPhotoBackupBatteryNotLow(batteryNotLow: Boolean) {
+        context.dataStore.edit { it[Keys.PHOTO_BACKUP_BATTERY_NOT_LOW] = batteryNotLow }
+    }
+
+    suspend fun setPhotoBackupFoldersCsv(csv: String) {
+        context.dataStore.edit { it[Keys.PHOTO_BACKUP_FOLDERS_CSV] = csv }
+    }
+
+    suspend fun recordLastPhotoSync(timestampMillis: Long) {
+        context.dataStore.edit { it[Keys.LAST_PHOTO_SYNC_MS] = timestampMillis }
+    }
+
+    suspend fun setCacheLimitPreset(preset: CacheLimitPreset) {
+        context.dataStore.edit { it[Keys.CACHE_LIMIT_PRESET] = preset.name }
+    }
+
+    suspend fun setParallelDownloadStreams(streams: Int) {
+        context.dataStore.edit { it[Keys.PARALLEL_DOWNLOAD_STREAMS] = streams.coerceIn(2, 4) }
     }
 
     suspend fun saveBackupPasswordVerifier(password: CharArray, sealedSchedulePass: String = "") {

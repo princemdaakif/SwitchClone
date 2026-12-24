@@ -99,6 +99,8 @@ import com.televault.aakif.backup.ShizukuEngineStatus
 import com.televault.aakif.backup.TelegramChunkPreset
 import com.televault.aakif.data.local.AppSettings
 import com.televault.aakif.data.model.AppLanguage
+import com.televault.aakif.data.model.CacheLimitPreset
+import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.data.model.ThemeAccentPreset
 import com.televault.aakif.data.model.ThemeMode
 import com.televault.aakif.permissions.PermissionManager
@@ -154,7 +156,13 @@ fun SettingsScreen(
     onUpdateHideSensitivePreviews: (Boolean) -> Unit,
     onUpdateAutoVerifySha256: (Boolean) -> Unit,
     onOpenPermissionsSetup: () -> Unit,
-    onResetPreferences: () -> Unit
+    onResetPreferences: () -> Unit,
+    thumbnailCacheBytes: Long = 0L,
+    streamCacheBytes: Long = 0L,
+    onUpdateCacheLimitPreset: (CacheLimitPreset) -> Unit = {},
+    onUpdateParallelDownloadStreams: (Int) -> Unit = {},
+    onUpdatePhotoBackupSchedule: (PhotoBackupSchedule) -> Unit = {},
+    onUpdatePhotoBackupWifiOnly: (Boolean) -> Unit = {}
 ) {
     val backupAccessMode = shizukuStatus.activeMode
     val context = LocalContext.current
@@ -465,9 +473,14 @@ fun SettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("Cache & Local Backups", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        Text("Cache & Storage Manager", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                         Text(
-                                            "Cache: ${Formatters.formatBytes(cacheBytes)} • Backups: ${Formatters.formatBytes(localBackupBytes)}",
+                                            "Thumbs: ${Formatters.formatBytes(thumbnailCacheBytes)} • Stream: ${Formatters.formatBytes(streamCacheBytes)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            "Total cache: ${Formatters.formatBytes(cacheBytes)} • Local backups: ${Formatters.formatBytes(localBackupBytes)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -475,7 +488,21 @@ fun SettingsScreen(
                                     OutlinedButton(onClick = onClearCache) {
                                         Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Clear Cache")
+                                        Text("Clear")
+                                    }
+                                }
+                                Text(
+                                    text = "Cache Limit: ${settings.cacheLimitPreset.label} (never deletes cloud files)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(CacheLimitPreset.entries) { preset ->
+                                        TactilePillChip(
+                                            text = preset.label,
+                                            selected = settings.cacheLimitPreset == preset,
+                                            onClick = { onUpdateCacheLimitPreset(preset) }
+                                        )
                                     }
                                 }
                             }
@@ -594,6 +621,44 @@ fun SettingsScreen(
                                     checked = settings.backupNotificationsEnabled,
                                     onCheckedChange = onUpdateBackupNotifications
                                 )
+
+                                HorizontalDivider()
+
+                                Text(
+                                    text = "Daily Photo Auto-Backup: ${settings.photoBackupSchedule.label}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(PhotoBackupSchedule.entries) { mode ->
+                                        TactilePillChip(
+                                            text = mode.label,
+                                            selected = settings.photoBackupSchedule == mode,
+                                            onClick = { onUpdatePhotoBackupSchedule(mode) }
+                                        )
+                                    }
+                                }
+                                SettingsToggleRow(
+                                    icon = Icons.Rounded.Wifi,
+                                    title = "Photos Auto-Backup Wi-Fi Only",
+                                    subtitle = "Upload new camera photos & videos only on Wi-Fi",
+                                    checked = settings.photoBackupWifiOnly,
+                                    onCheckedChange = onUpdatePhotoBackupWifiOnly
+                                )
+                                Text(
+                                    text = "Parallel Download & Auto-Merge Streams: ${settings.parallelDownloadStreams}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(listOf(2, 3, 4)) { count ->
+                                        TactilePillChip(
+                                            text = "$count streams",
+                                            selected = settings.parallelDownloadStreams == count,
+                                            onClick = { onUpdateParallelDownloadStreams(count) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
