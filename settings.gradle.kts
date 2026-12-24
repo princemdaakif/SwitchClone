@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "SwitchClone"
+rootProject.name = "TeleVault"
 
 include(":app")

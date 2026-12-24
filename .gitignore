@@ -1,18 +1,26 @@
+# IDE & OS
 *.iml
-.gradle
-.kotlin
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
+.idea/
 .DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
+Thumbs.db
+
+# Gradle & Build outputs
+.gradle/
+.kotlin/
+build/
+**/build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+release-assets/
+
+# Local config & sensitive secrets/signing files
 local.properties
+/local.properties
 .env
-debug.keystore
+*.jks
+*.keystore
+*.p12
+*.base64
+google-services.json

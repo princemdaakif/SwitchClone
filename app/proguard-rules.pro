@@ -1,21 +1,41 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# TeleVault ProGuard / R8 Rules (com.televault.aakif)
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve line numbers for readable crash diagnostics
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Kotlinx Serialization metadata & generated serializers
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.AnnotationsKt
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.televault.aakif.**$$serializer { *; }
+-keepclassmembers class com.televault.aakif.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.televault.aakif.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep WebView JavaScript bridge interface for direct Telegram MTProto client
+-keepclassmembers class com.televault.aakif.backup.DirectTelegramMtprotoManager$JsBridgeReceiver {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Keep WorkManager workers invoked via reflection
+-keep class com.televault.aakif.backup.TelegramBackupWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
+# Keep Room database entities & DAOs
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class com.televault.aakif.data.local.** { *; }
+
+# Keep OkHttp / Okio optional annotations silent
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**

@@ -1,15 +1,14 @@
 <resources>
-    <string name="app_name">SwitchClone</string>
+    <string name="app_name">TeleVault</string>
     <string name="nav_home">Home</string>
-    <string name="nav_clone">Phone Clone</string>
-    <string name="nav_history">History</string>
+    <string name="nav_backups">Backups</string>
+    <string name="nav_drive">Drive</string>
     <string name="nav_settings">Settings</string>
-    <string name="action_send">Send</string>
-    <string name="action_receive">Receive</string>
+    <string name="action_backup_now">Back Up Now</string>
     <string name="setup_title">Quick Setup &amp; Permissions</string>
-    <string name="setup_subtitle">Grant access once so SwitchClone can discover nearby phones and migrate your data offline.</string>
+    <string name="setup_subtitle">Grant access once so TeleVault can back up and restore your device encrypted to Telegram Saved Messages.</string>
     <string name="allow_all_permissions">Allow All Permissions</string>
-    <string name="recheck_continue">Recheck &amp; Continue</string>
-    <string name="clone_banner_title">Complete Phone Clone</string>
-    <string name="clone_banner_subtitle">Move contacts, messages, photos, videos &amp; apps to your new phone in 3 easy steps.</string>
+    <string name="recheck_status">Recheck Status</string>
+    <string name="continue_label">Continue</string>
+    <string name="developer_attribution">Developed by: AAKIF</string>
 </resources>
