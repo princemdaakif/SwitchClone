@@ -291,6 +291,7 @@ private fun TeleVaultAppRoot(
     val appCacheBytes by viewModel.cacheBytes.collectAsStateWithLifecycle()
     val selectedCloudCategories by viewModel.selectedCloudCategories.collectAsStateWithLifecycle()
     val cloudProgress by viewModel.cloudProgress.collectAsStateWithLifecycle()
+    val restoreQueueItems by viewModel.restoreQueueItems.collectAsStateWithLifecycle()
     val telegramAuthState by viewModel.telegramAuthUiState.collectAsStateWithLifecycle()
     val isLoadingDrive by viewModel.isLoadingDrive.collectAsStateWithLifecycle()
     val cloudBackupRuns by viewModel.cloudBackupRuns.collectAsStateWithLifecycle()
@@ -1101,6 +1102,7 @@ private fun TeleVaultAppRoot(
                         recentFiles = filteredFiles,
                         cloudProgress = cloudProgress,
                         backupRuns = cloudBackupRuns,
+                        restoreQueue = restoreQueueItems,
                         onBackUpNowClick = {
                             pendingSingleFileUploadUri = null
                             showBackupPasswordDialog = true
@@ -1109,6 +1111,10 @@ private fun TeleVaultAppRoot(
                         onRetryRunClick = { run -> viewModel.retryBackupRun(run) },
                         onDismissRunClick = { run -> viewModel.dismissBackupRun(run) },
                         onRestoreRunClick = { run -> viewModel.openRestorePickerForRun(run) },
+                        onRetryRestoreClick = { item -> viewModel.retryRestoreQueueItem(item) },
+                        onDismissRestoreClick = { item -> viewModel.dismissRestoreQueueItem(item) },
+                        onRetryFailedTransfer = { viewModel.retryActiveOrLastFailedTransfer() },
+                        onDismissFailedTransfer = { viewModel.dismissFailedCloudProgress() },
                         onOpenPhotosClick = {
                             viewModel.updatePhotoAlbumFilter(PhotoAlbumFilter.ALL)
                             navigateToTopLevel(RoutePhotos)
@@ -1265,6 +1271,8 @@ private fun TeleVaultAppRoot(
                         onConnectTelegramClick = { showTelegramConnectDialog = true },
                         onTogglePauseCloud = { viewModel.togglePauseCloudTransfer() },
                         onCancelCloud = { viewModel.cancelCloudTransfer() },
+                        onRetryFailedTransfer = { viewModel.retryActiveOrLastFailedTransfer() },
+                        onDismissFailedTransfer = { viewModel.dismissFailedCloudProgress() },
                         unifiedApps = unifiedAppCandidates,
                         perAppConfigs = perAppConfigs,
                         appDataTargets = appDataTargets,

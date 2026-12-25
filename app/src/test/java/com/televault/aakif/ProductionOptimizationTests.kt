@@ -1,16 +1,27 @@
 package com.televault.aakif
 
 import com.televault.aakif.backup.CircuitState
+import com.televault.aakif.backup.CloudBackupCategory
+import com.televault.aakif.backup.CloudBackupManifest
+import com.televault.aakif.backup.CloudBackupProgressState
+import com.televault.aakif.backup.CloudPartDescriptor
+import com.televault.aakif.backup.CloudTransferManager
+import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.backup.DiagnosticLogBuffer
 import com.televault.aakif.backup.MasterIndexRecoveryEngine
 import com.televault.aakif.backup.SavedMessagesCaptionFormatter
 import com.televault.aakif.backup.SettingsRollbackTracker
 import com.televault.aakif.backup.TelegramCircuitBreaker
 import com.televault.aakif.backup.ThumbnailHelper
+import com.televault.aakif.backup.TransferCommandHandler
+import com.televault.aakif.backup.TransferDirection
+import com.televault.aakif.backup.TransferQueueStatus
 import com.televault.aakif.backup.VaultCacheManager
 import com.televault.aakif.data.local.GalleryMediaEntity
 import com.televault.aakif.data.local.PinCryptoHelper
 import com.televault.aakif.data.model.PhotoAlbumFilter
+import androidx.compose.ui.geometry.Offset
+import com.televault.aakif.ui.screens.PhotoZoomTransformMath
 import com.televault.aakif.ui.screens.filterMediaForAlbum
 import com.televault.aakif.util.PhotoExifHelper
 import com.televault.aakif.util.PhotoExifInfo
@@ -236,5 +247,208 @@ class ProductionOptimizationTests {
         assertEquals("12.2 MP", info.megapixelsLabel)
         assertEquals("f/1.7 • 1/120s • ISO 100 • 24mm", info.exposureSummary)
         assertTrue(info.hasAnyExifDetails)
+    }
+
+    @Test
+    fun cloudTransferManager_tracksRestoreLifecycle_pauseResumeFailRetryCompleteAndDismiss() {
+        CloudTransferManager.clearAllForTests()
+        val manifest = CloudBackupManifest(
+            backupId = "BKP_20261225_010203",
+            originalFileName = "Complete_Backup.zip",
+            createdAtMillis = 1_700_000_000L,
+            deviceManufacturer = "Google",
+            deviceModel = "Pixel",
+            androidVersion = "15",
+            sdkInt = 35,
+            backupMode = "SELECTIVE",
+            categoriesIncluded = listOf(CloudBackupCategory.PHOTOS.id),
+            itemCount = 12,
+            skippedUnchangedCount = 0,
+            deduplicatedCount = 0,
+            savedDuplicateBytes = 0L,
+            plainArchiveSizeBytes = 64_000_000L,
+            plainArchiveSha256 = "abc123",
+            totalEncryptedBytes = 64_000_000L,
+            parts = listOf(
+                CloudPartDescriptor(1, 4, fileName = "p1", telegramFileId = "f1", encryptedSizeBytes = 16_000_000L, encryptedSha256 = "s1"),
+                CloudPartDescriptor(2, 4, fileName = "p2", telegramFileId = "f2", encryptedSizeBytes = 16_000_000L, encryptedSha256 = "s2"),
+                CloudPartDescriptor(3, 4, fileName = "p3", telegramFileId = "f3", encryptedSizeBytes = 16_000_000L, encryptedSha256 = "s3"),
+                CloudPartDescriptor(4, 4, fileName = "p4", telegramFileId = "f4", encryptedSizeBytes = 16_000_000L, encryptedSha256 = "s4")
+            )
+        )
+
+        CloudTransferManager.enqueueOrActivateRestore(
+            manifest = manifest,
+            selectedCategories = setOf(CloudBackupCategory.PHOTOS),
+            specificEntryPaths = null,
+            settingsSelection = null
+        )
+        assertEquals(TransferQueueStatus.RUNNING, CloudTransferManager.getRestoreEntry(manifest.backupId)?.status)
+
+        val pausedProgress = CloudBackupProgressState(
+            isRunning = true,
+            isPaused = true,
+            backupId = manifest.backupId,
+            originalFileName = manifest.originalFileName,
+            stage = CloudTransferStage.PAUSED,
+            processedBytes = 32_000_000L,
+            totalBytes = 64_000_000L,
+            currentPart = 3,
+            totalParts = 4,
+            completedParts = 2,
+            progressFraction = 0.28f
+        )
+        CloudTransferManager.updateRestoreFromProgress(pausedProgress)
+        val pausedEntry = CloudTransferManager.getRestoreEntry(manifest.backupId)!!
+        assertEquals(TransferQueueStatus.PAUSED, pausedEntry.status)
+        assertEquals(2, pausedEntry.completedParts)
+
+        val pausedCaps = CloudTransferManager.capabilitiesForProgress(pausedProgress)
+        assertFalse(pausedCaps.canPause)
+        assertTrue(pausedCaps.canResume)
+        assertTrue(pausedCaps.canCancel)
+        assertFalse(pausedCaps.canRetry)
+
+        CloudTransferManager.markRestoreFailed(manifest.backupId, "Network timeout on part 3")
+        val failedEntry = CloudTransferManager.getRestoreEntry(manifest.backupId)!!
+        assertEquals(TransferQueueStatus.FAILED, failedEntry.status)
+        assertEquals("Network timeout on part 3", failedEntry.errorMessage)
+
+        val failedCaps = CloudTransferManager.capabilitiesForProgress(
+            pausedProgress.copy(isRunning = false, isPaused = false, stage = CloudTransferStage.FAILED)
+        )
+        assertTrue(failedCaps.canRetry)
+        assertFalse(failedCaps.canPause)
+
+        CloudTransferManager.enqueueOrActivateRestore(
+            manifest = manifest,
+            selectedCategories = setOf(CloudBackupCategory.PHOTOS),
+            specificEntryPaths = null,
+            settingsSelection = null
+        )
+        val retriedEntry = CloudTransferManager.getRestoreEntry(manifest.backupId)!!
+        assertEquals(TransferQueueStatus.RUNNING, retriedEntry.status)
+        assertEquals(2, retriedEntry.completedParts)
+        assertEquals(null, retriedEntry.errorMessage)
+
+        CloudTransferManager.markRestoreCompleted(manifest.backupId)
+        val doneEntry = CloudTransferManager.getRestoreEntry(manifest.backupId)!!
+        assertEquals(TransferQueueStatus.COMPLETED, doneEntry.status)
+        assertEquals(4, doneEntry.completedParts)
+        assertEquals(1f, doneEntry.progressFraction)
+
+        CloudTransferManager.removeRestore(manifest.backupId)
+        assertTrue(CloudTransferManager.restoreQueue.value.isEmpty())
+    }
+
+    @Test
+    fun cloudTransferManager_dispatchesNotificationActionsToRegisteredHandler() {
+        CloudTransferManager.clearAllForTests()
+        val calls = mutableListOf<String>()
+        CloudTransferManager.registerHandler(object : TransferCommandHandler {
+            override fun pauseActive() { calls += "PAUSE" }
+            override fun resumeActive() { calls += "RESUME" }
+            override fun togglePauseActive() { calls += "TOGGLE" }
+            override fun retryTransfer(id: String, direction: TransferDirection) {
+                calls += "RETRY:${direction.name}:$id"
+            }
+            override fun retryAll() { calls += "RETRY_ALL" }
+            override fun cancelActive() { calls += "CANCEL" }
+        })
+
+        CloudTransferManager.dispatchNotificationAction(CloudTransferManager.ACTION_PAUSE)
+        CloudTransferManager.dispatchNotificationAction(CloudTransferManager.ACTION_RESUME)
+        CloudTransferManager.dispatchNotificationAction(
+            CloudTransferManager.ACTION_RETRY,
+            transferId = "BKP_99",
+            directionName = TransferDirection.RESTORE.name
+        )
+        CloudTransferManager.dispatchNotificationAction(
+            CloudTransferManager.ACTION_RETRY,
+            transferId = "",
+            directionName = TransferDirection.BACKUP.name
+        )
+        CloudTransferManager.dispatchNotificationAction(CloudTransferManager.ACTION_CANCEL)
+
+        assertEquals(
+            listOf("PAUSE", "RESUME", "RETRY:RESTORE:BKP_99", "RETRY_ALL", "CANCEL"),
+            calls
+        )
+        CloudTransferManager.clearAllForTests()
+    }
+
+    @Test
+    fun photoZoomTransformMath_doubleTapZoomsAroundTapAndResetsTo1x() {
+        val (zoomScale, zoomOffset) = PhotoZoomTransformMath.computeDoubleTapTarget(
+            currentScale = 1f,
+            tapOffset = Offset(300f, 600f),
+            containerWidth = 1000f,
+            containerHeight = 2000f,
+            zoomInScale = 2.5f
+        )
+        assertEquals(2.5f, zoomScale, 0.001f)
+        assertEquals(300f, zoomOffset.x, 0.001f)
+        assertEquals(600f, zoomOffset.y, 0.001f)
+
+        val (edgeScale, edgeOffset) = PhotoZoomTransformMath.computeDoubleTapTarget(
+            currentScale = 1f,
+            tapOffset = Offset(-500f, -500f),
+            containerWidth = 1000f,
+            containerHeight = 2000f,
+            zoomInScale = 2.5f
+        )
+        assertEquals(2.5f, edgeScale, 0.001f)
+        assertEquals(750f, edgeOffset.x, 0.001f)
+        assertEquals(1500f, edgeOffset.y, 0.001f)
+
+        val (resetScale, resetOffset) = PhotoZoomTransformMath.computeDoubleTapTarget(
+            currentScale = 2.5f,
+            tapOffset = Offset(500f, 1000f),
+            containerWidth = 1000f,
+            containerHeight = 2000f
+        )
+        assertEquals(1f, resetScale, 0.001f)
+        assertEquals(Offset.Zero, resetOffset)
+    }
+
+    @Test
+    fun photoZoomTransformMath_pinchPanAnchorsCentroidAndClampsBounds() {
+        val (scale1, offset1) = PhotoZoomTransformMath.computePinchPanTransform(
+            currentScale = 1f,
+            currentOffset = Offset.Zero,
+            zoomChange = 2f,
+            panChange = Offset.Zero,
+            centroid = Offset(700f, 1200f),
+            containerWidth = 1000f,
+            containerHeight = 2000f
+        )
+        assertEquals(2f, scale1, 0.001f)
+        assertEquals(-200f, offset1.x, 0.001f)
+        assertEquals(-200f, offset1.y, 0.001f)
+
+        val (maxScale, clampedOffset) = PhotoZoomTransformMath.computePinchPanTransform(
+            currentScale = 2f,
+            currentOffset = offset1,
+            zoomChange = 3f,
+            panChange = Offset(9000f, -9000f),
+            centroid = Offset(500f, 1000f),
+            containerWidth = 1000f,
+            containerHeight = 2000f
+        )
+        assertEquals(4.5f, maxScale, 0.001f)
+        assertEquals(1750f, clampedOffset.x, 0.001f)
+        assertEquals(-3500f, clampedOffset.y, 0.001f)
+
+        val (pinchOutScale, pinchOutOffset) = PhotoZoomTransformMath.computePinchPanTransform(
+            currentScale = 2f,
+            currentOffset = offset1,
+            zoomChange = 0.45f,
+            panChange = Offset(20f, 20f),
+            centroid = Offset(500f, 1000f),
+            containerWidth = 1000f,
+            containerHeight = 2000f
+        )
+        assertEquals(1f, pinchOutScale, 0.001f)
+        assertEquals(Offset.Zero, pinchOutOffset)
     }
 }

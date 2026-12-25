@@ -22,8 +22,13 @@ import com.televault.aakif.backup.CloudBackupEngine
 import com.televault.aakif.backup.CloudBackupManifest
 import com.televault.aakif.backup.CloudBackupProgressState
 import com.televault.aakif.backup.CloudRestoreManager
+import com.televault.aakif.backup.CloudTransferManager
 import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.backup.DailyPhotosBackupWorker
+import com.televault.aakif.backup.RestoreQueueEntry
+import com.televault.aakif.backup.TransferCommandHandler
+import com.televault.aakif.backup.TransferDirection
+import com.televault.aakif.backup.TransferQueueStatus
 import com.televault.aakif.backup.DetectedMasterIndexInfo
 import com.televault.aakif.backup.DiagnosticLogBuffer
 import com.televault.aakif.backup.DirectTelegramMtprotoManager
@@ -372,6 +377,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _cloudProgress = MutableStateFlow(CloudBackupProgressState())
     val cloudProgress: StateFlow<CloudBackupProgressState> = _cloudProgress.asStateFlow()
 
+    val restoreQueueItems: StateFlow<List<RestoreQueueEntry>> = CloudTransferManager.restoreQueue
+
+    @Volatile
+    private var lastFailedTransferDirection: TransferDirection = TransferDirection.BACKUP
+
     private val _telegramAuthUiState = MutableStateFlow(TelegramMtprotoAuthUiState())
     val telegramAuthUiState: StateFlow<TelegramMtprotoAuthUiState> = _telegramAuthUiState.asStateFlow()
 
@@ -424,6 +434,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         DirectTelegramMtprotoManager.attachContext(context)
+        CloudTransferManager.registerHandler(object : TransferCommandHandler {
+            override fun pauseActive() { setTransferPaused(true) }
+            override fun resumeActive() { setTransferPaused(false) }
+            override fun togglePauseActive() { togglePauseCloudTransfer() }
+            override fun retryTransfer(id: String, direction: TransferDirection) {
+                if (direction == TransferDirection.RESTORE) {
+                    retryRestoreQueueById(id)
+                } else {
+                    viewModelScope.launch {
+                        val run = withContext(Dispatchers.IO) { cloudDao.getBackupRun(id) }
+                        if (run != null) retryBackupRun(run) else retryBackupQueue()
+                    }
+                }
+            }
+            override fun retryAll() { retryBackupQueue() }
+            override fun cancelActive() { cancelCloudTransfer() }
+        })
         DirectTelegramMtprotoManager.onAuthProgressListener = { msg ->
             val current = _telegramAuthUiState.value
             val busy = current.stage == TelegramMtprotoAuthStage.SENDING_CODE ||
@@ -1976,10 +2003,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshCleanerScan()
                 checkAndOfferFreeUpSpace()
             }.onFailure { err ->
-                TransferNotificationHelper.showCompletion(
+                lastFailedTransferDirection = TransferDirection.BACKUP
+                val failedId = _cloudProgress.value.backupId
+                TransferNotificationHelper.showRetryableFailure(
                     context = context,
-                    title = "TeleVault Backup Paused or Interrupted",
-                    message = err.message ?: "Tap Queue in TeleVault to retry.",
+                    transferId = failedId,
+                    isRestore = false,
+                    title = "TeleVault Backup Interrupted",
+                    message = err.message ?: "Tap Retry to resume from checkpoint.",
                     enabledByUser = settings.value.backupNotificationsEnabled
                 )
                 _cloudProgress.value = _cloudProgress.value.copy(
@@ -1993,29 +2024,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun togglePauseCloudTransfer() {
-        val next = !(cloudBackupEngine.isPausedFlag.get() || cloudRestoreManager.isPausedFlag.get())
-        cloudBackupEngine.isPausedFlag.set(next)
-        cloudRestoreManager.isPausedFlag.set(next)
-        val updated = _cloudProgress.value.copy(
-            isPaused = next,
-            stage = if (next) CloudTransferStage.PAUSED else CloudTransferStage.UPLOADING_PARTS
+        val currentlyPaused = cloudBackupEngine.isPausedFlag.get() || cloudRestoreManager.isPausedFlag.get()
+        setTransferPaused(!currentlyPaused)
+    }
+
+    fun setTransferPaused(paused: Boolean) {
+        val isRestore = cloudRestoreManager.isRestoreActive.get()
+        cloudBackupEngine.isPausedFlag.set(paused)
+        cloudRestoreManager.isPausedFlag.set(paused)
+        val current = _cloudProgress.value
+        if (!current.isRunning) return
+        val nextStage = when {
+            paused -> CloudTransferStage.PAUSED
+            isRestore -> CloudTransferStage.DOWNLOADING_PARTS
+            else -> CloudTransferStage.UPLOADING_PARTS
+        }
+        val updated = current.copy(
+            isPaused = paused,
+            stage = nextStage
         )
         _cloudProgress.value = updated
+        if (isRestore) {
+            CloudTransferManager.updateRestoreFromProgress(updated)
+        }
         TransferNotificationHelper.showLiveProgress(
             context = context,
             state = updated,
-            isRestore = cloudRestoreManager.isRestoreActive.get(),
+            isRestore = isRestore,
             enabledByUser = settings.value.backupNotificationsEnabled
         )
         val activeRunId = updated.backupId
-        if (activeRunId.isNotBlank()) {
+        if (activeRunId.isNotBlank() && !isRestore) {
             viewModelScope.launch(Dispatchers.IO) {
                 val run = cloudDao.getBackupRun(activeRunId)
                 if (run != null && run.status != "COMPLETED") {
                     cloudDao.upsertBackupRun(
                         run.copy(
-                            status = if (next) "PAUSED" else "IN_PROGRESS",
-                            errorMessage = if (next) "Paused by user — tap Resume anytime" else null
+                            status = if (paused) "PAUSED" else "IN_PROGRESS",
+                            errorMessage = if (paused) "Paused by user — tap Resume anytime" else null
                         )
                     )
                 }
@@ -2024,6 +2070,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelCloudTransfer() {
+        val wasRestore = cloudRestoreManager.isRestoreActive.get()
         cloudBackupEngine.isCancelledFlag.set(true)
         cloudBackupEngine.isPausedFlag.set(false)
         cloudRestoreManager.isCancelledFlag.set(true)
@@ -2031,20 +2078,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         TransferNotificationHelper.cancelLive(context)
         val activeRunId = _cloudProgress.value.backupId
         if (activeRunId.isNotBlank()) {
-            viewModelScope.launch(Dispatchers.IO) {
-                val run = cloudDao.getBackupRun(activeRunId)
-                if (run != null && run.status != "COMPLETED") {
-                    cloudDao.upsertBackupRun(
-                        run.copy(
-                            status = "PAUSED",
-                            errorMessage = "Cancelled mid-transfer — tap Resume to continue"
+            if (wasRestore) {
+                CloudTransferManager.markRestorePaused(
+                    activeRunId,
+                    "Cancelled mid-restore — tap Resume to continue"
+                )
+            } else {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val run = cloudDao.getBackupRun(activeRunId)
+                    if (run != null && run.status != "COMPLETED") {
+                        cloudDao.upsertBackupRun(
+                            run.copy(
+                                status = "PAUSED",
+                                errorMessage = "Cancelled mid-transfer — tap Resume to continue"
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
         _cloudProgress.value = CloudBackupProgressState()
         _uiNotice.value = "Cloud operation cancelled"
+    }
+
+    fun dismissFailedCloudProgress() {
+        if (!_cloudProgress.value.isRunning) {
+            _cloudProgress.value = CloudBackupProgressState()
+        }
+    }
+
+    fun retryActiveOrLastFailedTransfer() {
+        val state = _cloudProgress.value
+        val id = state.backupId
+        if (id.isNotBlank() && lastFailedTransferDirection == TransferDirection.RESTORE) {
+            retryRestoreQueueById(id)
+            return
+        }
+        if (id.isNotBlank()) {
+            viewModelScope.launch {
+                val run = withContext(Dispatchers.IO) { cloudDao.getBackupRun(id) }
+                if (run != null) {
+                    retryBackupRun(run)
+                } else {
+                    retryBackupQueue()
+                }
+            }
+        } else {
+            retryBackupQueue()
+        }
     }
 
     private fun resolvePasswordForQueueRetry(): String {
@@ -2061,28 +2142,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun retryBackupQueue() {
         val s = settings.value
         if (!s.telegramLinked || s.telegramSessionToken.isBlank()) {
-            _uiNotice.value = "Connect Telegram first to retry queued backups"
+            _uiNotice.value = "Connect Telegram first to retry queued transfers"
             return
         }
-        val queuedRuns = cloudBackupRuns.value.filter { it.status == "FAILED" || it.status == "PAUSED" }
-        if (queuedRuns.isEmpty()) {
+        val queuedRuns = cloudBackupRuns.value.filter { it.status == "FAILED" || it.status == "PAUSED" || it.status == "IN_PROGRESS" }
+        val queuedRestores = CloudTransferManager.restoreQueue.value.filter {
+            it.status == TransferQueueStatus.FAILED ||
+                it.status == TransferQueueStatus.PAUSED ||
+                it.status == TransferQueueStatus.QUEUED
+        }
+        if (queuedRuns.isEmpty() && queuedRestores.isEmpty()) {
             TelegramBackupWorker.enqueueImmediate(context, s.cloudWifiOnly)
-            _uiNotice.value = "Checking queued backups..."
+            _uiNotice.value = "Checking queued transfers..."
             return
         }
         val pw = resolvePasswordForQueueRetry()
         if (pw.isBlank()) {
             TelegramBackupWorker.enqueueImmediate(context, s.cloudWifiOnly)
-            _uiNotice.value = "Queued background retry..."
+            _uiNotice.value = "Enter your vault password to retry queued transfers"
             return
         }
         viewModelScope.launch {
-            var resumedCount = 0
+            var resumedBackups = 0
             for (run in queuedRuns) {
                 val ok = executeSingleBackupRunRetry(run, pw, showCompletionCleanup = false)
-                if (ok) resumedCount++
+                if (ok) resumedBackups++
             }
-            if (resumedCount > 0) {
+            for (restoreItem in queuedRestores) {
+                executeRestoreWithResult(
+                    manifest = restoreItem.manifest,
+                    password = pw,
+                    selectedCategories = restoreItem.selectedCategories,
+                    specificEntryPaths = restoreItem.specificEntryPaths,
+                    settingsSelection = restoreItem.settingsSelection
+                )
+            }
+            if (resumedBackups > 0) {
                 refreshRemoteBackups()
                 refreshCleanerScan()
                 checkAndOfferFreeUpSpace()
@@ -2161,8 +2256,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 true
             },
             onFailure = { err ->
-                TransferNotificationHelper.showCompletion(
+                lastFailedTransferDirection = TransferDirection.BACKUP
+                TransferNotificationHelper.showRetryableFailure(
                     context = context,
+                    transferId = run.backupId,
+                    isRestore = false,
                     title = "TeleVault Backup Failed",
                     message = err.message ?: "Retry interrupted",
                     enabledByUser = settings.value.backupNotificationsEnabled
@@ -2205,6 +2303,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cloudDao.deletePartsForBackup(run.backupId)
         }
         _uiNotice.value = "Removed from backup queue"
+    }
+
+    fun retryRestoreQueueItem(entry: RestoreQueueEntry) {
+        retryRestoreQueueById(entry.backupId)
+    }
+
+    fun retryRestoreQueueById(backupId: String) {
+        val entry = CloudTransferManager.getRestoreEntry(backupId)
+        if (entry == null) {
+            _uiNotice.value = "Restore request no longer in queue"
+            return
+        }
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) {
+            _uiNotice.value = "Connect Telegram first to resume restoring ${entry.title}"
+            return
+        }
+        val pw = resolvePasswordForQueueRetry()
+        if (pw.isBlank()) {
+            _uiNotice.value = "Enter your vault password in Cloud Drive to retry restore"
+            return
+        }
+        startCloudRestore(
+            manifest = entry.manifest,
+            password = pw,
+            selectedCategories = entry.selectedCategories,
+            specificEntryPaths = entry.specificEntryPaths,
+            settingsSelection = entry.settingsSelection
+        )
+    }
+
+    fun dismissRestoreQueueItem(entry: RestoreQueueEntry) {
+        CloudTransferManager.removeRestore(entry.backupId)
+        if (!_cloudProgress.value.isRunning && _cloudProgress.value.backupId == entry.backupId) {
+            _cloudProgress.value = CloudBackupProgressState()
+        }
+        _uiNotice.value = "Removed restore from queue"
     }
 
     fun refreshRemoteBackups() {
@@ -2276,30 +2411,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         specificEntryPaths: Set<String>?,
         settingsSelection: SystemSettingsRestoreSelection? = null
     ) {
-        val s = settings.value
-        val pwChars = password.toCharArray()
         _unlockedManifestForRestore.value = null
         viewModelScope.launch {
-            val res = cloudRestoreManager.performCloudRestore(
-                backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
-                sessionToken = s.telegramSessionToken,
+            executeRestoreWithResult(
                 manifest = manifest,
-                password = pwChars,
+                password = password,
                 selectedCategories = selectedCategories,
                 specificEntryPaths = specificEntryPaths,
-                accessMode = backupAccessMode.value,
                 settingsSelection = settingsSelection
-            ) { state ->
-                _cloudProgress.value = state
-                TransferNotificationHelper.showLiveProgress(
-                    context = context,
-                    state = state,
-                    isRestore = true,
-                    enabledByUser = settings.value.backupNotificationsEnabled
-                )
-            }
-            pwChars.fill('\u0000')
-            res.onSuccess { report ->
+            )
+        }
+    }
+
+    private suspend fun executeRestoreWithResult(
+        manifest: CloudBackupManifest,
+        password: String,
+        selectedCategories: Set<CloudBackupCategory>,
+        specificEntryPaths: Set<String>?,
+        settingsSelection: SystemSettingsRestoreSelection?
+    ): Boolean {
+        val s = settings.value
+        val pwChars = password.toCharArray()
+        CloudTransferManager.enqueueOrActivateRestore(
+            manifest = manifest,
+            selectedCategories = selectedCategories,
+            specificEntryPaths = specificEntryPaths,
+            settingsSelection = settingsSelection
+        )
+        val res = cloudRestoreManager.performCloudRestore(
+            backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+            sessionToken = s.telegramSessionToken,
+            manifest = manifest,
+            password = pwChars,
+            selectedCategories = selectedCategories,
+            specificEntryPaths = specificEntryPaths,
+            accessMode = backupAccessMode.value,
+            settingsSelection = settingsSelection
+        ) { state ->
+            _cloudProgress.value = state
+            CloudTransferManager.updateRestoreFromProgress(state)
+            TransferNotificationHelper.showLiveProgress(
+                context = context,
+                state = state,
+                isRestore = true,
+                enabledByUser = settings.value.backupNotificationsEnabled
+            )
+        }
+        pwChars.fill('\u0000')
+        return res.fold(
+            onSuccess = { report ->
+                CloudTransferManager.markRestoreCompleted(manifest.backupId)
                 TransferNotificationHelper.showCompletion(
                     context = context,
                     title = "TeleVault Restore Complete",
@@ -2308,21 +2469,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _lastRestoreReport.value = report
                 _uiNotice.value = "Restore complete: ${report.restoredItems.size} item(s) restored"
-            }.onFailure { err ->
-                TransferNotificationHelper.showCompletion(
-                    context = context,
-                    title = "TeleVault Restore Interrupted",
-                    message = err.message ?: "Restore failed",
-                    enabledByUser = settings.value.backupNotificationsEnabled
-                )
-                _cloudProgress.value = _cloudProgress.value.copy(
-                    isRunning = false,
-                    stage = CloudTransferStage.FAILED,
-                    errorMessage = err.message
-                )
+                true
+            },
+            onFailure = { err ->
+                if (cloudRestoreManager.isCancelledFlag.get()) {
+                    CloudTransferManager.markRestorePaused(
+                        manifest.backupId,
+                        "Cancelled mid-restore — tap Resume to continue"
+                    )
+                } else {
+                    lastFailedTransferDirection = TransferDirection.RESTORE
+                    CloudTransferManager.markRestoreFailed(manifest.backupId, err.message)
+                    TransferNotificationHelper.showRetryableFailure(
+                        context = context,
+                        transferId = manifest.backupId,
+                        isRestore = true,
+                        title = "TeleVault Restore Interrupted",
+                        message = err.message ?: "Tap Retry to resume from verified part.",
+                        enabledByUser = settings.value.backupNotificationsEnabled
+                    )
+                    _cloudProgress.value = _cloudProgress.value.copy(
+                        isRunning = false,
+                        stage = CloudTransferStage.FAILED,
+                        errorMessage = err.message
+                    )
+                }
                 _uiNotice.value = err.message ?: "Restore failed"
+                false
             }
-        }
+        )
     }
 
     fun clearRestoreReport() { _lastRestoreReport.value = null }
@@ -2487,6 +2662,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleGalleryFavorite(mediaKey: String, currentlyFavorite: Boolean) {
+        _activeMediaViewer.update { current ->
+            if (current is ActiveMediaViewer.PhotoGallery) {
+                current.copy(
+                    items = current.items.map { photo ->
+                        if (photo.key == mediaKey) photo.copy(isFavorite = !currentlyFavorite) else photo
+                    }
+                )
+            } else {
+                current
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             galleryDao.setFavorite(mediaKey, !currentlyFavorite)
         }
@@ -3002,22 +3188,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             mime.startsWith("image/") -> {
-                _activeMediaViewer.value = ActiveMediaViewer.PhotoGallery(
-                    items = listOf(
-                        PhotoViewerItem(
-                            key = item.path,
-                            title = item.name,
-                            localUri = uri.toString(),
-                            thumbnailPath = "",
-                            cloudBackupId = "",
-                            sizeBytes = item.sizeBytes,
-                            dateTakenMillis = item.lastModifiedMillis,
-                            isFavorite = false,
-                            isCloudOnly = false
-                        )
-                    ),
-                    initialIndex = 0
-                )
+                viewModelScope.launch {
+                    val imageExts = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "dng")
+                    val siblingPhotos = withContext(Dispatchers.IO) {
+                        val parent = file.parentFile
+                        val listed = if (parent != null && parent.isDirectory && parent.canRead()) {
+                            parent.listFiles()
+                                ?.filter { f -> f.isFile && f.extension.lowercase() in imageExts }
+                                ?.sortedBy { it.name.lowercase() }
+                                .orEmpty()
+                        } else {
+                            emptyList()
+                        }
+                        listed.map { sibling ->
+                            val isTapped = sibling.absolutePath == file.absolutePath || Uri.fromFile(sibling) == uri
+                            PhotoViewerItem(
+                                key = if (isTapped) item.path else sibling.absolutePath,
+                                title = if (isTapped) item.name else sibling.name,
+                                localUri = if (isTapped) uri.toString() else Uri.fromFile(sibling).toString(),
+                                thumbnailPath = "",
+                                cloudBackupId = "",
+                                sizeBytes = if (isTapped) item.sizeBytes else sibling.length(),
+                                dateTakenMillis = if (isTapped) item.lastModifiedMillis else sibling.lastModified(),
+                                isFavorite = false,
+                                isCloudOnly = false
+                            )
+                        }
+                    }
+                    val fallbackItem = PhotoViewerItem(
+                        key = item.path,
+                        title = item.name,
+                        localUri = uri.toString(),
+                        thumbnailPath = "",
+                        cloudBackupId = "",
+                        sizeBytes = item.sizeBytes,
+                        dateTakenMillis = item.lastModifiedMillis,
+                        isFavorite = false,
+                        isCloudOnly = false
+                    )
+                    val items = if (siblingPhotos.isNotEmpty() && siblingPhotos.any { it.key == item.path || it.localUri == uri.toString() }) {
+                        siblingPhotos
+                    } else {
+                        listOf(fallbackItem)
+                    }
+                    val initialIdx = items.indexOfFirst {
+                        it.key == item.path || it.localUri == uri.toString()
+                    }.coerceAtLeast(0)
+                    _activeMediaViewer.value = ActiveMediaViewer.PhotoGallery(
+                        items = items,
+                        initialIndex = initialIdx
+                    )
+                }
             }
             ext == "pdf" || mime.startsWith("text/") ||
                 ext in setOf("json", "xml", "log", "md", "csv", "kt", "java", "py", "js", "ts", "yml", "yaml", "apk") ||
@@ -3345,21 +3566,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _audioPlayerState.value = AudioPlayerState(entry.originalFileName, "Locked Folder", localUri, isTeleVaultStream = false)
                 }
                 mime.startsWith("image/") -> {
-                    _activeMediaViewer.value = ActiveMediaViewer.PhotoGallery(
-                        items = listOf(
+                    val siblingLockedPhotos = lockedCloudEntries.value
+                        .asSequence()
+                        .filter { it.verificationStatus == "LOCAL_LOCKED" && it.mimeType.startsWith("image/") }
+                        .mapNotNull { candidate ->
+                            val lockedFile = candidate.offlineLocalPath.takeIf { it.isNotBlank() }?.let(::File)
+                                ?.takeIf { it.exists() && it.canRead() }
+                                ?: return@mapNotNull null
                             PhotoViewerItem(
-                                key = entry.backupId,
-                                title = entry.originalFileName,
-                                localUri = localUri.toString(),
+                                key = candidate.backupId,
+                                title = candidate.originalFileName,
+                                localUri = Uri.fromFile(lockedFile).toString(),
                                 thumbnailPath = "",
-                                cloudBackupId = entry.backupId,
-                                sizeBytes = localLockedFile.length(),
-                                dateTakenMillis = entry.createdAtMillis,
-                                isFavorite = entry.isFavorite,
+                                cloudBackupId = candidate.backupId,
+                                sizeBytes = lockedFile.length(),
+                                dateTakenMillis = candidate.createdAtMillis,
+                                isFavorite = candidate.isFavorite,
                                 isCloudOnly = false
                             )
-                        ),
-                        initialIndex = 0
+                        }
+                        .toList()
+                    val fallbackItem = PhotoViewerItem(
+                        key = entry.backupId,
+                        title = entry.originalFileName,
+                        localUri = localUri.toString(),
+                        thumbnailPath = "",
+                        cloudBackupId = entry.backupId,
+                        sizeBytes = localLockedFile.length(),
+                        dateTakenMillis = entry.createdAtMillis,
+                        isFavorite = entry.isFavorite,
+                        isCloudOnly = false
+                    )
+                    val items = if (siblingLockedPhotos.any { it.key == entry.backupId }) {
+                        siblingLockedPhotos
+                    } else {
+                        listOf(fallbackItem)
+                    }
+                    val initialIdx = items.indexOfFirst { it.key == entry.backupId }.coerceAtLeast(0)
+                    _activeMediaViewer.value = ActiveMediaViewer.PhotoGallery(
+                        items = items,
+                        initialIndex = initialIdx
                     )
                 }
                 ext == "pdf" -> _activeMediaViewer.value = ActiveMediaViewer.Pdf(entry.originalFileName, localLockedFile)

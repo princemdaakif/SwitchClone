@@ -75,6 +75,7 @@ import com.televault.aakif.backup.BackupAppEntry
 import com.televault.aakif.backup.CloudBackupCategory
 import com.televault.aakif.backup.CloudBackupCategoryGroup
 import com.televault.aakif.backup.CloudBackupProgressState
+import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.backup.ExtrasBackupSummary
 import com.televault.aakif.backup.PersonalBackupSummary
 import com.televault.aakif.backup.ShizukuEngineStatus
@@ -139,7 +140,9 @@ fun BackupsScreen(
     onRequestCloudBackupClick: () -> Unit,
     onOpenSettingsRestoreChecklist: () -> Unit,
     onTogglePauseCloud: () -> Unit,
-    onCancelCloud: () -> Unit
+    onCancelCloud: () -> Unit,
+    onRetryFailedTransfer: () -> Unit = {},
+    onDismissFailedTransfer: () -> Unit = {}
 ) {
     val tokens = LocalAppDesignTokens.current
     val accessMode = shizukuStatus.activeMode
@@ -258,11 +261,13 @@ fun BackupsScreen(
                 }
             }
 
-            if (cloudProgress.isRunning) {
+            if (cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED) {
                 CloudLiveProgressBanner(
                     state = cloudProgress,
                     onTogglePause = onTogglePauseCloud,
                     onCancel = onCancelCloud,
+                    onRetry = onRetryFailedTransfer,
+                    onDismiss = onDismissFailedTransfer,
                     modifier = Modifier.padding(horizontal = tokens.horizontalPadding, vertical = 6.dp)
                 )
             }

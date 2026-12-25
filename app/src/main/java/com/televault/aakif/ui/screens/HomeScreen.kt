@@ -58,6 +58,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.televault.aakif.backup.CloudBackupProgressState
+import com.televault.aakif.backup.CloudTransferStage
+import com.televault.aakif.backup.RestoreQueueEntry
+import com.televault.aakif.backup.TransferQueueStatus
 import com.televault.aakif.data.local.CloudBackupRunEntity
 import com.televault.aakif.data.local.CloudVaultEntryEntity
 import com.televault.aakif.data.local.GalleryMediaEntity
@@ -123,11 +126,16 @@ fun HomeScreen(
     recentFiles: List<CloudVaultEntryEntity> = emptyList(),
     cloudProgress: CloudBackupProgressState,
     backupRuns: List<CloudBackupRunEntity> = emptyList(),
+    restoreQueue: List<RestoreQueueEntry> = emptyList(),
     onBackUpNowClick: () -> Unit,
     onRetryQueueClick: () -> Unit = {},
     onRetryRunClick: (CloudBackupRunEntity) -> Unit = {},
     onDismissRunClick: (CloudBackupRunEntity) -> Unit = {},
     onRestoreRunClick: (CloudBackupRunEntity) -> Unit = {},
+    onRetryRestoreClick: (RestoreQueueEntry) -> Unit = {},
+    onDismissRestoreClick: (RestoreQueueEntry) -> Unit = {},
+    onRetryFailedTransfer: () -> Unit = onRetryQueueClick,
+    onDismissFailedTransfer: () -> Unit = {},
     onOpenPhotosClick: () -> Unit,
     onOpenVideosClick: () -> Unit = onOpenPhotosClick,
     onOpenDocumentsClick: () -> Unit = {},
@@ -144,6 +152,13 @@ fun HomeScreen(
 
     val attentionRuns = remember(backupRuns) {
         backupRuns.filter { it.status == "FAILED" || it.status == "PAUSED" || it.status == "IN_PROGRESS" }
+    }
+    val attentionRestores = remember(restoreQueue) {
+        restoreQueue.filter {
+            it.status == TransferQueueStatus.FAILED ||
+                it.status == TransferQueueStatus.PAUSED ||
+                it.status == TransferQueueStatus.QUEUED
+        }
     }
 
     val lastBackupText = remember(lastBackupTimestampMillis) {
@@ -219,7 +234,8 @@ fun HomeScreen(
             ) {
                 // 1 Clean Cloud Hero Card
                 item(key = "home_status_card", contentType = "status_card") {
-                    val hasAttention = telegramLinked && !cloudProgress.isRunning && attentionRuns.isNotEmpty()
+                    val hasAttention = telegramLinked && !cloudProgress.isRunning &&
+                        (attentionRuns.isNotEmpty() || attentionRestores.isNotEmpty())
                     val statusTint = when {
                         hasAttention -> AmberBadge
                         telegramLinked && lastBackupTimestampMillis > 0L -> MintSuccess
@@ -285,9 +301,9 @@ fun HomeScreen(
                                                 append(" • ${cloudProgress.operationLabel.ifBlank { "Syncing" }}")
                                             }
                                             hasAttention -> {
-                                                val count = attentionRuns.size
-                                                if (count == 1) "1 backup paused • Tap Retry to resume"
-                                                else "$count backups paused • Tap Retry to resume"
+                                                val count = attentionRuns.size + attentionRestores.size
+                                                if (count == 1) "1 transfer paused • Tap Retry to resume"
+                                                else "$count transfers paused • Tap Retry to resume"
                                             }
                                             lastBackupTimestampMillis > 0L -> buildString {
                                                 append("All backed up • $lastBackupText")
@@ -306,7 +322,7 @@ fun HomeScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                if (telegramLinked && backupRuns.isNotEmpty()) {
+                                if (telegramLinked && (backupRuns.isNotEmpty() || restoreQueue.isNotEmpty() || cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED)) {
                                     TextButton(
                                         onClick = { showBackupQueueSheet = true },
                                         modifier = Modifier.testTag("home_queue_button")
@@ -316,11 +332,13 @@ fun HomeScreen(
                                 }
                             }
 
-                            if (cloudProgress.isRunning) {
+                            if (cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED) {
                                 CloudLiveProgressBanner(
                                     state = cloudProgress,
                                     onTogglePause = onTogglePauseCloud,
-                                    onCancel = onCancelCloud
+                                    onCancel = onCancelCloud,
+                                    onRetry = onRetryFailedTransfer,
+                                    onDismiss = onDismissFailedTransfer
                                 )
                             } else {
                                 if (hasAttention) {
@@ -577,6 +595,7 @@ fun HomeScreen(
         BackupQueueBottomSheet(
             cloudProgress = cloudProgress,
             backupRuns = backupRuns,
+            restoreQueue = restoreQueue,
             onTogglePause = onTogglePauseCloud,
             onCancelActive = onCancelCloud,
             onRetryAll = {
@@ -592,6 +611,16 @@ fun HomeScreen(
                 showBackupQueueSheet = false
                 onRestoreRunClick(run)
             },
+            onRetryRestore = { item ->
+                onRetryRestoreClick(item)
+                showBackupQueueSheet = false
+            },
+            onDismissRestore = onDismissRestoreClick,
+            onRetryFailedBanner = {
+                onRetryFailedTransfer()
+                showBackupQueueSheet = false
+            },
+            onDismissFailedBanner = onDismissFailedTransfer,
             onDismiss = { showBackupQueueSheet = false }
         )
     }

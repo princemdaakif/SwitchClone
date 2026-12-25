@@ -540,7 +540,27 @@ class CloudBackupEngine(
                 val partWidth = maxOf(3, encryptedParts.size.toString().length)
 
                 for (part in encryptedParts) {
-                    checkPauseAndCancel()
+                    checkPauseAndCancel {
+                        onProgress(
+                            CloudBackupProgressState(
+                                isRunning = true,
+                                isPaused = true,
+                                backupId = backupId,
+                                originalFileName = originalFileName,
+                                libraryCategoryLabel = primaryLibraryCategory.displayTitle,
+                                stage = CloudTransferStage.PAUSED,
+                                operationLabel = "Backup Paused (${uploadedDescriptors.size}/${encryptedParts.size} parts)",
+                                phaseLabel = "Tap Resume to continue uploading",
+                                processedBytes = uploadedBytesOverall.coerceAtMost(totalEncBytes),
+                                totalBytes = totalEncBytes,
+                                currentPart = part.partIndex,
+                                totalParts = encryptedParts.size,
+                                completedParts = uploadedDescriptors.size,
+                                checksumStatus = "Paused • ${uploadedDescriptors.size}/${encryptedParts.size} uploaded",
+                                progressFraction = 0.48f + (0.44f * uploadedBytesOverall.toFloat() / totalEncBytes.coerceAtLeast(1L))
+                            )
+                        )
+                    }
                     if (wifiOnly && !isWifiConnected()) {
                         error("Wi-Fi connection lost during Wi-Fi-Only upload. Tap Resume when reconnected.")
                     }
@@ -1005,9 +1025,14 @@ class CloudBackupEngine(
         } ?: error("Cannot read selected file from URI")
     }
 
-    private fun checkPauseAndCancel() {
+    private fun checkPauseAndCancel(onPaused: (() -> Unit)? = null) {
+        var notified = false
         while (isPausedFlag.get()) {
             if (isCancelledFlag.get()) error("Operation cancelled")
+            if (!notified) {
+                onPaused?.invoke()
+                notified = true
+            }
             Thread.sleep(250)
         }
         if (isCancelledFlag.get()) error("Operation cancelled")

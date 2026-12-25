@@ -86,6 +86,7 @@ import com.televault.aakif.backup.AppDataBackupTarget
 import com.televault.aakif.backup.BackupAccessMode
 import com.televault.aakif.backup.CloudBackupCategory
 import com.televault.aakif.backup.CloudBackupProgressState
+import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.backup.PerAppBackupConfig
 import com.televault.aakif.backup.ShizukuEngineStatus
 import com.televault.aakif.backup.UnifiedAppBackupCandidate
@@ -196,6 +197,8 @@ fun DeviceBackupSimpleScreen(
     onConnectTelegramClick: () -> Unit,
     onTogglePauseCloud: () -> Unit,
     onCancelCloud: () -> Unit,
+    onRetryFailedTransfer: () -> Unit = {},
+    onDismissFailedTransfer: () -> Unit = {},
     unifiedApps: List<UnifiedAppBackupCandidate> = emptyList(),
     perAppConfigs: Map<String, PerAppBackupConfig> = emptyMap(),
     appDataTargets: List<AppDataBackupTarget> = emptyList(),
@@ -395,12 +398,14 @@ fun DeviceBackupSimpleScreen(
                     }
                 }
 
-                if (cloudProgress.isRunning) {
+                if (cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED) {
                     item(key = "backup_progress") {
                         CloudLiveProgressBanner(
                             state = cloudProgress,
                             onTogglePause = onTogglePauseCloud,
-                            onCancel = onCancelCloud
+                            onCancel = onCancelCloud,
+                            onRetry = onRetryFailedTransfer,
+                            onDismiss = onDismissFailedTransfer
                         )
                     }
                 }

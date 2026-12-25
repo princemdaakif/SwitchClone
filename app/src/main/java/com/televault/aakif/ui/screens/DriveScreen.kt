@@ -88,6 +88,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.televault.aakif.backup.CloudBackupProgressState
+import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.backup.SavedMessagesLibraryCategory
 import com.televault.aakif.backup.TelegramRemoteBackupSummary
 import com.televault.aakif.data.model.DriveSortOrder
@@ -130,7 +131,9 @@ fun DriveScreen(
     onUploadSingleFile: (Uri) -> Unit,
     onAddSafFolder: (Uri) -> Unit,
     onTogglePauseCloud: () -> Unit,
-    onCancelCloud: () -> Unit
+    onCancelCloud: () -> Unit,
+    onRetryFailedTransfer: () -> Unit = {},
+    onDismissFailedTransfer: () -> Unit = {}
 ) {
     val tokens = LocalAppDesignTokens.current
     var showSortMenu by remember { mutableStateOf(false) }
@@ -332,11 +335,13 @@ fun DriveScreen(
                 }
             }
 
-            if (cloudProgress.isRunning) {
+            if (cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED) {
                 CloudLiveProgressBanner(
                     state = cloudProgress,
                     onTogglePause = onTogglePauseCloud,
                     onCancel = onCancelCloud,
+                    onRetry = onRetryFailedTransfer,
+                    onDismiss = onDismissFailedTransfer,
                     modifier = Modifier.padding(horizontal = tokens.horizontalPadding, vertical = 6.dp)
                 )
             }

@@ -24,7 +24,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.televault.aakif.backup.CloudBackupProgressState
+import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
 
@@ -149,11 +152,20 @@ fun CloudLiveProgressBanner(
     state: CloudBackupProgressState,
     onTogglePause: () -> Unit,
     onCancel: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null
 ) {
+    val isFailed = state.stage == CloudTransferStage.FAILED && !state.isRunning
+    val borderTint = when {
+        isFailed -> MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+        state.isPaused -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+    }
+
     TactileCard(
         modifier = modifier.fillMaxWidth(),
-        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        borderColor = borderTint
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -163,21 +175,29 @@ fun CloudLiveProgressBanner(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = state.operationLabel.ifBlank { state.stage.label },
+                        text = when {
+                            isFailed -> state.operationLabel.ifBlank { "Transfer Interrupted" }
+                            else -> state.operationLabel.ifBlank { state.stage.label }
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        color = if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = state.phaseLabel.ifBlank { state.originalFileName },
+                        text = when {
+                            isFailed -> state.errorMessage?.takeIf { it.isNotBlank() }
+                                ?: "Transfer interrupted — tap Retry to continue from verified checkpoint"
+                            else -> state.phaseLabel.ifBlank { state.originalFileName }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (state.speedBytesPerSec > 0L) {
+                if (state.speedBytesPerSec > 0L && !isFailed && !state.isPaused) {
                     Spacer(Modifier.width(8.dp))
                     TactileStampPill(text = Formatters.formatSpeed(state.speedBytesPerSec))
                 }
@@ -190,7 +210,11 @@ fun CloudLiveProgressBanner(
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(RoundedCornerShape(999.dp)),
-                color = if (state.isPaused) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                color = when {
+                    isFailed -> MaterialTheme.colorScheme.error
+                    state.isPaused -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.primary
+                },
                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 strokeCap = StrokeCap.Round
             )
@@ -204,14 +228,16 @@ fun CloudLiveProgressBanner(
                 val meta = buildString {
                     append("${(state.progressFraction * 100f).toInt()}%")
                     if (state.totalParts > 0) append(" • Part ${state.currentPart}/${state.totalParts}")
-                    if (state.etaSeconds > 0L) append(" • ETA ${Formatters.formatEta(state.etaSeconds)}")
+                    if (state.etaSeconds > 0L && !isFailed && !state.isPaused) {
+                        append(" • ETA ${Formatters.formatEta(state.etaSeconds)}")
+                    }
                 }
                 Text(
                     text = meta,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (state.checksumStatus.isNotBlank()) {
+                if (state.checksumStatus.isNotBlank() && !isFailed) {
                     Text(
                         text = state.checksumStatus,
                         style = MaterialTheme.typography.labelSmall,
@@ -222,39 +248,83 @@ fun CloudLiveProgressBanner(
             }
 
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onTogglePause,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("cloud_pause_resume_button")
+            if (isFailed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        contentDescription = if (state.isPaused) "Resume" else "Pause",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (state.isPaused) "Resume" else "Pause")
+                    if (onRetry != null) {
+                        Button(
+                            onClick = onRetry,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("cloud_retry_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Retry transfer",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onDismiss ?: onCancel,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("cloud_dismiss_failed_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Dismiss")
+                    }
                 }
-                OutlinedButton(
-                    onClick = onCancel,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("cloud_cancel_button")
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Cancel",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Cancel")
+                    OutlinedButton(
+                        onClick = onTogglePause,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("cloud_pause_resume_button")
+                    ) {
+                        Icon(
+                            imageVector = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            contentDescription = if (state.isPaused) "Resume" else "Pause",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (state.isPaused) "Resume" else "Pause")
+                    }
+                    OutlinedButton(
+                        onClick = onCancel,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("cloud_cancel_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Cancel",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Cancel")
+                    }
                 }
             }
         }

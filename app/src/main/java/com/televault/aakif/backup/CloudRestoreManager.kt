@@ -26,6 +26,21 @@ class CloudRestoreManager(
     val isCancelledFlag = AtomicBoolean(false)
     val isRestoreActive = AtomicBoolean(false)
 
+    private fun checkPauseAndCancel(
+        onPaused: (() -> Unit)? = null
+    ) {
+        var notifiedPause = false
+        while (isPausedFlag.get()) {
+            if (isCancelledFlag.get()) error("Restore cancelled by user")
+            if (!notifiedPause) {
+                onPaused?.invoke()
+                notifiedPause = true
+            }
+            Thread.sleep(250)
+        }
+        if (isCancelledFlag.get()) error("Restore cancelled by user")
+    }
+
     suspend fun decryptRemoteManifest(
         remote: TelegramRemoteBackupSummary,
         backendUrl: String,
@@ -162,6 +177,27 @@ class CloudRestoreManager(
                 val partFiles = mutableListOf<File>()
 
                 orderedParts.forEachIndexed { idx, part ->
+                    checkPauseAndCancel {
+                        onProgress(
+                            CloudBackupProgressState(
+                                isRunning = true,
+                                isPaused = true,
+                                backupId = manifest.backupId,
+                                originalFileName = originalName,
+                                libraryCategoryLabel = libraryCategory.displayTitle,
+                                stage = CloudTransferStage.PAUSED,
+                                operationLabel = "Restore Paused ($idx/${orderedParts.size} parts)",
+                                phaseLabel = "Tap Resume to continue downloading ${part.fileName}",
+                                processedBytes = downloadedSoFar,
+                                totalBytes = totalEnc,
+                                currentPart = part.partIndex,
+                                totalParts = part.totalParts,
+                                completedParts = idx,
+                                checksumStatus = "Paused • ${idx}/${orderedParts.size} verified",
+                                progressFraction = 0.05f + (0.45f * downloadedSoFar.toFloat() / totalEnc)
+                            )
+                        )
+                    }
                     val outPart = File(partsDir, part.fileName.ifBlank { "${originalName}.part${part.partIndex}" })
                     val baseOffset = downloadedSoFar
 
@@ -202,6 +238,47 @@ class CloudRestoreManager(
 
                     downloadedSoFar += part.encryptedSizeBytes
                     partFiles += outPart
+                    onProgress(
+                        CloudBackupProgressState(
+                            isRunning = true,
+                            isPaused = isPausedFlag.get(),
+                            backupId = manifest.backupId,
+                            originalFileName = originalName,
+                            libraryCategoryLabel = libraryCategory.displayTitle,
+                            stage = if (isPausedFlag.get()) CloudTransferStage.PAUSED else CloudTransferStage.DOWNLOADING_PARTS,
+                            operationLabel = "Verified Part ${part.partIndex} of ${part.totalParts}",
+                            phaseLabel = "${part.fileName} • SHA-256 verified",
+                            processedBytes = downloadedSoFar.coerceAtMost(totalEnc),
+                            totalBytes = totalEnc,
+                            currentPart = part.partIndex,
+                            totalParts = part.totalParts,
+                            completedParts = idx + 1,
+                            checksumStatus = "Verified ${idx + 1}/${part.totalParts} parts",
+                            progressFraction = 0.05f + (0.45f * downloadedSoFar.coerceAtMost(totalEnc).toFloat() / totalEnc)
+                        )
+                    )
+                }
+
+                checkPauseAndCancel {
+                    onProgress(
+                        CloudBackupProgressState(
+                            isRunning = true,
+                            isPaused = true,
+                            backupId = manifest.backupId,
+                            originalFileName = originalName,
+                            libraryCategoryLabel = libraryCategory.displayTitle,
+                            stage = CloudTransferStage.PAUSED,
+                            operationLabel = "Restore Paused (Ready to Merge)",
+                            phaseLabel = "All ${partFiles.size} part(s) verified • Tap Resume",
+                            processedBytes = totalEnc,
+                            totalBytes = totalEnc,
+                            currentPart = partFiles.size,
+                            totalParts = partFiles.size,
+                            completedParts = partFiles.size,
+                            checksumStatus = "Parts Verified",
+                            progressFraction = 0.50f
+                        )
+                    )
                 }
 
                 // Buffered streaming decryption & merge into originalFileName
@@ -284,6 +361,7 @@ class CloudRestoreManager(
                         .filter { it in selectedCategories }
                         .map { it.zipPrefix }
 
+                    checkPauseAndCancel()
                     onProgress(
                         CloudBackupProgressState(
                             isRunning = true,

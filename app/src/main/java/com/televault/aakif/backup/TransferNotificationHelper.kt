@@ -97,7 +97,8 @@ object TransferNotificationHelper {
             state.stage == CloudTransferStage.ARCHIVING ||
             state.stage == CloudTransferStage.FINDING_BACKUP)
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val directionName = if (isRestore) TransferDirection.RESTORE.name else TransferDirection.BACKUP.name
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_televault)
             .setContentTitle(title)
             .setContentText(subtitle)
@@ -108,7 +109,27 @@ object TransferNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setProgress(100, pct, indeterminate)
             .setContentIntent(buildOpenAppIntent(context))
-            .build()
+
+        if (state.isPaused) {
+            builder.addAction(
+                android.R.drawable.ic_media_play,
+                "Resume",
+                buildActionIntent(context, CloudTransferManager.ACTION_RESUME, 442, state.backupId, directionName)
+            )
+        } else {
+            builder.addAction(
+                android.R.drawable.ic_media_pause,
+                "Pause",
+                buildActionIntent(context, CloudTransferManager.ACTION_PAUSE, 443, state.backupId, directionName)
+            )
+        }
+        builder.addAction(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "Cancel",
+            buildActionIntent(context, CloudTransferManager.ACTION_CANCEL, 444, state.backupId, directionName)
+        )
+
+        val notification = builder.build()
 
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -140,6 +161,41 @@ object TransferNotificationHelper {
         }
     }
 
+    fun showRetryableFailure(
+        context: Context,
+        transferId: String,
+        isRestore: Boolean,
+        title: String,
+        message: String,
+        enabledByUser: Boolean = true
+    ) {
+        cancelLive(context)
+        if (!enabledByUser || !canPostNotifications(context)) return
+        ensureChannel(context)
+        val directionName = if (isRestore) TransferDirection.RESTORE.name else TransferDirection.BACKUP.name
+        val retryIntent = buildActionIntent(
+            context = context,
+            action = CloudTransferManager.ACTION_RETRY,
+            requestCode = 445 + (transferId.hashCode() and 0xFF),
+            transferId = transferId,
+            directionName = directionName
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_televault)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(buildOpenAppIntent(context))
+            .addAction(android.R.drawable.ic_popup_sync, "Retry", retryIntent)
+            .build()
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(RESULT_NOTIFICATION_ID, notification)
+        }
+    }
+
     fun cancelLive(context: Context) {
         lastPausedState = null
         lastStage = null
@@ -147,6 +203,26 @@ object TransferNotificationHelper {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(LIVE_NOTIFICATION_ID)
         }
+    }
+
+    private fun buildActionIntent(
+        context: Context,
+        action: String,
+        requestCode: Int,
+        transferId: String,
+        directionName: String
+    ): PendingIntent {
+        val intent = Intent(context, TransferActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(CloudTransferManager.EXTRA_TRANSFER_ID, transferId)
+            putExtra(CloudTransferManager.EXTRA_TRANSFER_DIRECTION, directionName)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun buildOpenAppIntent(context: Context): PendingIntent {

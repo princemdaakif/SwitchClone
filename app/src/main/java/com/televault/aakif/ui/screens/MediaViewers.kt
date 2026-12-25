@@ -4,19 +4,22 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,9 +39,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrokenImage
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
@@ -61,6 +67,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -76,6 +83,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -84,6 +92,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,6 +101,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -102,8 +112,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -114,13 +126,14 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.televault.aakif.backup.TeleVaultStreamDataSource
 import com.televault.aakif.backup.TeleVaultStreamRegistry
 import com.televault.aakif.util.Formatters
 import com.televault.aakif.util.PhotoExifHelper
 import com.televault.aakif.util.PhotoExifInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1014,9 +1027,71 @@ fun AudioMiniPlayerBar(
 }
 
 /**
- * Full-screen swipeable Photo Lightbox with smooth HorizontalPager paging,
- * double-tap zoom, multi-touch pinch/pan without stealing horizontal swipes,
- * collapsible overlay controls, and real EXIF metadata bottom sheet.
+ * Pure zoom & pan math helpers for [PhotoViewerDialog], enabling focal double-tap zoom
+ * and centroid-anchored pinch-to-zoom without clipping outside image bounds.
+ */
+internal object PhotoZoomTransformMath {
+    fun clampOffset(
+        offset: Offset,
+        scale: Float,
+        containerWidth: Float,
+        containerHeight: Float
+    ): Offset {
+        if (scale <= 1.02f || containerWidth <= 0f || containerHeight <= 0f) return Offset.Zero
+        val maxPanX = (containerWidth * (scale - 1f)) / 2f
+        val maxPanY = (containerHeight * (scale - 1f)) / 2f
+        return Offset(
+            x = offset.x.coerceIn(-maxPanX, maxPanX),
+            y = offset.y.coerceIn(-maxPanY, maxPanY)
+        )
+    }
+
+    fun computeDoubleTapTarget(
+        currentScale: Float,
+        tapOffset: Offset,
+        containerWidth: Float,
+        containerHeight: Float,
+        zoomInScale: Float = 2.5f
+    ): Pair<Float, Offset> {
+        if (currentScale > 1.15f) return 1f to Offset.Zero
+        val cx = containerWidth / 2f
+        val cy = containerHeight / 2f
+        val raw = Offset(
+            x = (cx - tapOffset.x) * (zoomInScale - 1f),
+            y = (cy - tapOffset.y) * (zoomInScale - 1f)
+        )
+        return zoomInScale to clampOffset(raw, zoomInScale, containerWidth, containerHeight)
+    }
+
+    fun computePinchPanTransform(
+        currentScale: Float,
+        currentOffset: Offset,
+        zoomChange: Float,
+        panChange: Offset,
+        centroid: Offset,
+        containerWidth: Float,
+        containerHeight: Float,
+        minScale: Float = 1f,
+        maxScale: Float = 4.5f
+    ): Pair<Float, Offset> {
+        val nextScale = (currentScale * zoomChange).coerceIn(minScale, maxScale)
+        if (nextScale <= 1.01f) return 1f to Offset.Zero
+        val scaleFactor = if (currentScale > 0f) nextScale / currentScale else 1f
+        val cx = containerWidth / 2f
+        val cy = containerHeight / 2f
+        val centroidFromCenter = Offset(centroid.x - cx, centroid.y - cy)
+        val rawOffset = Offset(
+            x = currentOffset.x * scaleFactor + centroidFromCenter.x * (1f - scaleFactor) + panChange.x,
+            y = currentOffset.y * scaleFactor + centroidFromCenter.y * (1f - scaleFactor) + panChange.y
+        )
+        return nextScale to clampOffset(rawOffset, nextScale, containerWidth, containerHeight)
+    }
+}
+
+/**
+ * Full-screen swipeable Photo Viewer with silky HorizontalPager paging,
+ * focal double-tap & pinch zoom, collapsible gradient overlays,
+ * and an inline translucent EXIF information overlay + full metadata sheet.
  */
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1032,8 +1107,12 @@ fun PhotoViewerDialog(
     val safeInitial = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { items.size })
     var showControls by remember { mutableStateOf(true) }
+    var showExifOverlay by remember { mutableStateOf(false) }
     var showInfoSheet by remember { mutableStateOf(false) }
     var currentPageZoomed by remember { mutableStateOf(false) }
+    var currentPageScale by remember { mutableFloatStateOf(1f) }
+    var resetZoomSignal by remember { mutableIntStateOf(0) }
+    val favoriteOverrides = remember { mutableStateMapOf<String, Boolean>() }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1048,22 +1127,59 @@ fun PhotoViewerDialog(
             if (items.isNotEmpty()) {
                 HorizontalPager(
                     state = pagerState,
+                    key = { items[it].key },
+                    beyondViewportPageCount = 1,
                     userScrollEnabled = !currentPageZoomed,
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("photo_lightbox_pager")
                 ) { page ->
                     val item = items[page]
-                    val scaleAnim = remember(item.key) { Animatable(1f) }
-                    val offsetAnim = remember(item.key) { Animatable(Offset.Zero, Offset.VectorConverter) }
-                    var containerSize by remember(item.key) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+                    var scale by remember(item.key) { mutableFloatStateOf(1f) }
+                    var offset by remember(item.key) { mutableStateOf(Offset.Zero) }
+                    var containerSize by remember(item.key) { mutableStateOf(IntSize.Zero) }
+                    var activeAnimJob by remember(item.key) { mutableStateOf<Job?>(null) }
 
-                    LaunchedEffect(pagerState.currentPage) {
-                        if (pagerState.currentPage != page && scaleAnim.value > 1f) {
-                            scaleAnim.snapTo(1f)
-                            offsetAnim.snapTo(Offset.Zero)
+                    fun animateTransformTo(targetScale: Float, targetOffset: Offset) {
+                        activeAnimJob?.cancel()
+                        val startScale = scale
+                        val startOffset = offset
+                        activeAnimJob = scope.launch {
+                            val anim = Animatable(0f)
+                            anim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = spring(
+                                    stiffness = Spring.StiffnessMediumLow,
+                                    dampingRatio = Spring.DampingRatioNoBouncy
+                                )
+                            ) {
+                                scale = lerp(startScale, targetScale, value)
+                                offset = Offset(
+                                    x = lerp(startOffset.x, targetOffset.x, value),
+                                    y = lerp(startOffset.y, targetOffset.y, value)
+                                )
+                                if (pagerState.currentPage == page) {
+                                    currentPageScale = scale
+                                    currentPageZoomed = scale > 1.03f
+                                }
+                            }
+                            if (pagerState.currentPage == page) {
+                                currentPageScale = targetScale
+                                currentPageZoomed = targetScale > 1.03f
+                            }
+                        }
+                    }
+
+                    LaunchedEffect(pagerState.currentPage, resetZoomSignal) {
+                        if (pagerState.currentPage != page && scale > 1f) {
+                            activeAnimJob?.cancel()
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else if (pagerState.currentPage == page && resetZoomSignal > 0 && scale > 1.02f) {
+                            animateTransformTo(1f, Offset.Zero)
                         } else if (pagerState.currentPage == page) {
-                            currentPageZoomed = scaleAnim.value > 1.03f
+                            currentPageScale = scale
+                            currentPageZoomed = scale > 1.03f
                         }
                     }
 
@@ -1082,26 +1198,13 @@ fun PhotoViewerDialog(
                                 detectTapGestures(
                                     onTap = { showControls = !showControls },
                                     onDoubleTap = { tap ->
-                                        scope.launch {
-                                            if (scaleAnim.value > 1.15f) {
-                                                currentPageZoomed = false
-                                                launch { scaleAnim.animateTo(1f, spring()) }
-                                                launch { offsetAnim.animateTo(Offset.Zero, spring()) }
-                                            } else {
-                                                val targetScale = 2.5f
-                                                val cx = containerSize.width / 2f
-                                                val cy = containerSize.height / 2f
-                                                val maxPanX = (containerSize.width * (targetScale - 1f)) / 2f
-                                                val maxPanY = (containerSize.height * (targetScale - 1f)) / 2f
-                                                val targetOffset = Offset(
-                                                    x = ((cx - tap.x) * (targetScale - 1f)).coerceIn(-maxPanX, maxPanX),
-                                                    y = ((cy - tap.y) * (targetScale - 1f)).coerceIn(-maxPanY, maxPanY)
-                                                )
-                                                currentPageZoomed = true
-                                                launch { scaleAnim.animateTo(targetScale, spring()) }
-                                                launch { offsetAnim.animateTo(targetOffset, spring()) }
-                                            }
-                                        }
+                                        val (targetScale, targetOffset) = PhotoZoomTransformMath.computeDoubleTapTarget(
+                                            currentScale = scale,
+                                            tapOffset = tap,
+                                            containerWidth = containerSize.width.toFloat(),
+                                            containerHeight = containerSize.height.toFloat()
+                                        )
+                                        animateTransformTo(targetScale, targetOffset)
                                     }
                                 )
                             }
@@ -1112,140 +1215,281 @@ fun PhotoViewerDialog(
                                     do {
                                         val event = awaitPointerEvent()
                                         val pointerCount = event.changes.count { it.pressed }
-                                        val zoomed = scaleAnim.value > 1.03f
+                                        val zoomed = scale > 1.03f
                                         if (pointerCount >= 2 || zoomed) {
+                                            activeAnimJob?.cancel()
                                             val zoomChange = event.calculateZoom()
                                             val panChange = event.calculatePan()
-                                            val nextScale = (scaleAnim.value * zoomChange).coerceIn(1f, 4.5f)
-                                            val maxPanX = (containerSize.width * (nextScale - 1f)) / 2f
-                                            val maxPanY = (containerSize.height * (nextScale - 1f)) / 2f
-                                            val nextOffset = if (nextScale > 1.02f) {
-                                                Offset(
-                                                    x = (offsetAnim.value.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                                                    y = (offsetAnim.value.y + panChange.y).coerceIn(-maxPanY, maxPanY)
-                                                )
-                                            } else {
-                                                Offset.Zero
+                                            val centroid = event.calculateCentroid(useCurrent = false)
+                                            val fallbackCenter = Offset(
+                                                containerSize.width / 2f,
+                                                containerSize.height / 2f
+                                            )
+                                            val (nextScale, nextOffset) = PhotoZoomTransformMath.computePinchPanTransform(
+                                                currentScale = scale,
+                                                currentOffset = offset,
+                                                zoomChange = zoomChange,
+                                                panChange = panChange,
+                                                centroid = if (centroid == Offset.Unspecified) fallbackCenter else centroid,
+                                                containerWidth = containerSize.width.toFloat(),
+                                                containerHeight = containerSize.height.toFloat()
+                                            )
+                                            scale = nextScale
+                                            offset = nextOffset
+                                            if (pagerState.currentPage == page) {
+                                                currentPageScale = nextScale
+                                                currentPageZoomed = nextScale > 1.03f
                                             }
-                                            scope.launch {
-                                                scaleAnim.snapTo(nextScale)
-                                                offsetAnim.snapTo(nextOffset)
-                                            }
-                                            currentPageZoomed = nextScale > 1.03f
-                                            if (pointerCount >= 2 || zoomed) {
-                                                event.changes.forEach { if (it.position != it.previousPosition) it.consume() }
-                                            }
+                                            event.changes.forEach { if (it.position != it.previousPosition) it.consume() }
                                         }
                                     } while (event.changes.any { it.pressed })
+
+                                    if (scale in 1.001f..1.05f) {
+                                        animateTransformTo(1f, Offset.Zero)
+                                    }
                                 }
                             }
                     ) {
-                        AsyncImage(
+                        SubcomposeAsyncImage(
                             model = imageModel,
                             contentDescription = item.title,
                             contentScale = ContentScale.Fit,
+                            loading = {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color.White.copy(alpha = 0.8f),
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                }
+                            },
+                            error = {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BrokenImage,
+                                        contentDescription = "Unable to load image",
+                                        tint = Color.White.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(48.dp)
+                                    )
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    scaleX = scaleAnim.value
-                                    scaleY = scaleAnim.value
-                                    translationX = offsetAnim.value.x
-                                    translationY = offsetAnim.value.y
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationX = offset.x
+                                    translationY = offset.y
                                 }
                         )
                     }
                 }
 
-                val current = items[pagerState.currentPage.coerceIn(0, items.lastIndex)]
+                val currentRaw = items[pagerState.currentPage.coerceIn(0, items.lastIndex)]
+                val isFav = favoriteOverrides[currentRaw.key] ?: currentRaw.isFavorite
+                val current = currentRaw.copy(isFavorite = isFav)
 
-                // Top overlay bar
+                var exifInfo by remember(current.key) { mutableStateOf<PhotoExifInfo?>(null) }
+                LaunchedEffect(current.key) {
+                    exifInfo = withContext(Dispatchers.IO) {
+                        PhotoExifHelper.readPhotoExifInfo(
+                            context = context,
+                            localUri = current.localUri,
+                            fallbackPath = current.thumbnailPath
+                        )
+                    }
+                }
+
+                // Top gradient overlay bar
                 AnimatedVisibility(
                     visible = showControls,
                     enter = slideInVertically { -it } + fadeIn(),
                     exit = slideOutVertically { -it } + fadeOut(),
                     modifier = Modifier.align(Alignment.TopCenter)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.62f))
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = 0.78f),
+                                        Color.Black.copy(alpha = 0.38f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
                             .statusBarsPadding()
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
                     ) {
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close photo viewer", tint = Color.White)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = current.title,
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${pagerState.currentPage + 1} / ${items.size} • ${Formatters.formatBytes(current.sizeBytes)}",
-                                color = Color.White.copy(alpha = 0.78f),
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                        IconButton(
-                            onClick = { showInfoSheet = true },
-                            modifier = Modifier.testTag("photo_lightbox_info_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.Info, contentDescription = "Photo EXIF Info", tint = Color.White)
-                        }
-                    }
-                }
-
-                // Bottom quick-action bar
-                AnimatedVisibility(
-                    visible = showControls,
-                    enter = slideInVertically { it } + fadeIn(),
-                    exit = slideOutVertically { it } + fadeOut(),
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.62f))
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                    ) {
-                        IconButton(onClick = { onToggleFavorite(current) }) {
-                            Icon(
-                                imageVector = if (current.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                contentDescription = "Favorite",
-                                tint = if (current.isFavorite) Color(0xFFFF4D6D) else Color.White
-                            )
-                        }
-                        if (current.cloudBackupId.isNotBlank()) {
-                            IconButton(onClick = { onDownloadCloudItem(current) }) {
-                                Icon(Icons.Rounded.Download, contentDescription = "Download from cloud", tint = Color.White)
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.testTag("photo_lightbox_close_button")
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Close photo viewer", tint = Color.White)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = current.title,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val subtitleText = buildString {
+                                    append("${pagerState.currentPage + 1} / ${items.size}")
+                                    if (current.sizeBytes > 0L) append(" • ${Formatters.formatBytes(current.sizeBytes)}")
+                                    exifInfo?.resolutionLabel?.takeIf { it.isNotBlank() }?.let { append(" • $it") }
+                                }
+                                Text(
+                                    text = subtitleText,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { showExifOverlay = !showExifOverlay },
+                                modifier = Modifier.testTag("photo_lightbox_info_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = if (showExifOverlay) "Hide EXIF overlay" else "Show EXIF overlay",
+                                    tint = if (showExifOverlay) MaterialTheme.colorScheme.primary else Color.White
+                                )
                             }
                         }
-                        IconButton(onClick = { showInfoSheet = true }) {
-                            Icon(Icons.Rounded.CameraAlt, contentDescription = "View EXIF metadata", tint = Color.White)
+
+                        if (currentPageZoomed) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.Black.copy(alpha = 0.68f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .padding(top = 4.dp)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { resetZoomSignal++ }
+                                    .testTag("photo_zoom_reset_pill")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ZoomOutMap,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "${String.format(java.util.Locale.US, "%.1f", currentPageScale)}× • Tap to reset",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                // Real EXIF & Storage Metadata Sheet
-                if (showInfoSheet) {
-                    var exifInfo by remember(current.key) { mutableStateOf<PhotoExifInfo?>(null) }
-                    LaunchedEffect(current.key) {
-                        exifInfo = withContext(Dispatchers.IO) {
-                            PhotoExifHelper.readPhotoExifInfo(
-                                context = context,
-                                localUri = current.localUri,
-                                fallbackPath = current.thumbnailPath
-                            )
-                        }
+                // Bottom container: Translucent EXIF Info Overlay + Quick-Action Bar
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                ) {
+                    AnimatedVisibility(
+                        visible = showControls && showExifOverlay,
+                        enter = slideInVertically { it / 2 } + fadeIn(),
+                        exit = slideOutVertically { it / 2 } + fadeOut()
+                    ) {
+                        PhotoExifOverlayCard(
+                            item = current,
+                            exifInfo = exifInfo,
+                            onOpenFullSheet = { showInfoSheet = true },
+                            onDismissOverlay = { showExifOverlay = false },
+                            modifier = Modifier
+                                .padding(horizontal = 14.dp)
+                                .testTag("photo_exif_overlay")
+                        )
                     }
 
+                    AnimatedVisibility(
+                        visible = showControls,
+                        enter = slideInVertically { it } + fadeIn(),
+                        exit = slideOutVertically { it } + fadeOut()
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            Color.Black.copy(alpha = 0.55f),
+                                            Color.Black.copy(alpha = 0.84f)
+                                        )
+                                    )
+                                )
+                                .navigationBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    favoriteOverrides[current.key] = !isFav
+                                    onToggleFavorite(current)
+                                },
+                                modifier = Modifier.testTag("photo_lightbox_favorite_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = if (isFav) "Remove favorite" else "Favorite",
+                                    tint = if (isFav) Color(0xFFFF4D6D) else Color.White
+                                )
+                            }
+                            if (current.cloudBackupId.isNotBlank()) {
+                                IconButton(
+                                    onClick = { onDownloadCloudItem(current) },
+                                    modifier = Modifier.testTag("photo_lightbox_download_button")
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = "Download from cloud", tint = Color.White)
+                                }
+                            }
+                            IconButton(
+                                onClick = { showExifOverlay = !showExifOverlay },
+                                modifier = Modifier.testTag("photo_lightbox_exif_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CameraAlt,
+                                    contentDescription = if (showExifOverlay) "Hide EXIF overlay" else "Show EXIF overlay",
+                                    tint = if (showExifOverlay) MaterialTheme.colorScheme.primary else Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Full Metadata Bottom Sheet (when user taps "Details" on the EXIF overlay)
+                if (showInfoSheet) {
                     ModalBottomSheet(
                         onDismissRequest = { showInfoSheet = false },
                         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1377,6 +1621,181 @@ fun PhotoViewerDialog(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoExifOverlayCard(
+    item: PhotoViewerItem,
+    exifInfo: PhotoExifInfo?,
+    onOpenFullSheet: () -> Unit,
+    onDismissOverlay: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xE011141A),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CameraAlt,
+                    contentDescription = null,
+                    tint = Color(0xFF8AB4F8),
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = exifInfo?.cameraMakeModel?.takeIf { it.isNotBlank() } ?: "Photo EXIF Info",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val lensOrDate = exifInfo?.lensModel?.takeIf { it.isNotBlank() }
+                        ?: exifInfo?.dateCaptured?.takeIf { it.isNotBlank() }
+                        ?: Formatters.formatTimestamp(item.dateTakenMillis)
+                    Text(
+                        text = lensOrDate,
+                        color = Color.White.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(
+                    onClick = onOpenFullSheet,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("photo_exif_more_details_button")
+                ) {
+                    Text("Details", color = Color(0xFF8AB4F8), fontWeight = FontWeight.SemiBold)
+                }
+                IconButton(onClick = onDismissOverlay) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Hide EXIF overlay",
+                        tint = Color.White.copy(alpha = 0.75f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            val exposureTokens = listOfNotNull(
+                exifInfo?.aperture?.takeIf { it.isNotBlank() },
+                exifInfo?.shutterSpeed?.takeIf { it.isNotBlank() },
+                exifInfo?.iso?.takeIf { it.isNotBlank() },
+                exifInfo?.focalLength?.takeIf { it.isNotBlank() }
+            )
+            if (exposureTokens.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(end = 8.dp)
+                ) {
+                    exposureTokens.forEach { token ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.White.copy(alpha = 0.1f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+                        ) {
+                            Text(
+                                text = token,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            val dimsLine = buildString {
+                exifInfo?.resolutionLabel?.takeIf { it.isNotBlank() }?.let { append(it) }
+                exifInfo?.megapixelsLabel?.takeIf { it.isNotBlank() }?.let {
+                    if (isNotEmpty()) append(" • ")
+                    append(it)
+                }
+                if (item.sizeBytes > 0L) {
+                    if (isNotEmpty()) append(" • ")
+                    append(Formatters.formatBytes(item.sizeBytes))
+                }
+            }
+            if (dimsLine.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(end = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoSizeSelectLarge,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = dimsLine,
+                        color = Color.White.copy(alpha = 0.88f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+
+            if (exifInfo?.dateCaptured?.isNotBlank() == true && exifInfo.lensModel.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(end = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarToday,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = exifInfo.dateCaptured,
+                        color = Color.White.copy(alpha = 0.82f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+
+            if (exifInfo?.latitude != null && exifInfo.longitude != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(end = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LocationOn,
+                        contentDescription = null,
+                        tint = Color(0xFF81C995),
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.5f, %.5f", exifInfo.latitude, exifInfo.longitude),
+                        color = Color.White.copy(alpha = 0.84f),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
             }
         }
