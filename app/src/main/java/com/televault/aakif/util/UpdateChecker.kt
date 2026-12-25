@@ -36,6 +36,8 @@ private data class GitHubReleaseResponse(
     @SerialName("tag_name") val tagName: String = "",
     val name: String = "",
     val body: String = "",
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
     @SerialName("html_url") val htmlUrl: String = "",
     val assets: List<GitHubReleaseAsset> = emptyList()
 )
@@ -61,8 +63,10 @@ sealed class ApkInstallState {
 
 object UpdateChecker {
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/princemdaakif/TeleVault/releases/latest"
-    private const val RELEASES_WEB_URL = "https://github.com/princemdaakif/TeleVault/releases/latest"
+    private const val ALL_RELEASES_API = "https://api.github.com/repos/princemdaakif/TeleVault/releases?per_page=15"
+    private const val RELEASES_WEB_URL = "https://github.com/princemdaakif/TeleVault/releases"
     private const val ACTION_INSTALL_COMMIT = "com.televault.aakif.UPDATE_INSTALL_STATUS"
+    private val VERSION_REGEX = Regex("""(\d+\.\d+(?:\.\d+)?)""")
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -85,33 +89,97 @@ object UpdateChecker {
 
     suspend fun checkForUpdates(): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
+            val currentClean = extractVersionString(BuildConfig.VERSION_NAME).ifBlank {
+                BuildConfig.VERSION_NAME.trim().removePrefix("v").removePrefix("V")
+            }
+
+            val candidates = mutableListOf<GitHubReleaseResponse>()
+
+            // 1. Try /releases/latest first (fastest path for standard releases)
+            val latestCode = fetchJson(LATEST_RELEASE_API) { body ->
+                runCatching { json.decodeFromString<GitHubReleaseResponse>(body) }.getOrNull()
+                    ?.takeIf { !it.draft }
+                    ?.let { candidates.add(it) }
+            }
+
+            // 2. Also query /releases to include pre-releases, un-flagged latest releases, or higher semver APKs
+            val listCode = fetchJson(ALL_RELEASES_API) { body ->
+                runCatching { json.decodeFromString<List<GitHubReleaseResponse>>(body) }.getOrNull()
+                    ?.filter { !it.draft }
+                    ?.let { candidates.addAll(it) }
+            }
+
+            if (candidates.isEmpty()) {
+                when {
+                    latestCode == 403 || listCode == 403 || latestCode == 429 || listCode == 429 ->
+                        error("Update check rate-limited by GitHub. Please try again shortly.")
+                    latestCode == 404 || listCode == 404 ->
+                        error("No published updates found yet on GitHub (princemdaakif/TeleVault).")
+                    latestCode in 200..299 || listCode in 200..299 ->
+                        error("No releases published yet for TeleVault.")
+                    else ->
+                        error("Could not reach update server (HTTP ${if (latestCode > 0) latestCode else listCode}).")
+                }
+            }
+
+            val parsed = candidates
+                .distinctBy { it.htmlUrl.ifBlank { "${it.tagName}_${it.name}" } }
+                .map { rel ->
+                    val apkAsset = rel.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+                    val version = extractVersionString(rel.tagName)
+                        .ifBlank { extractVersionString(apkAsset?.name.orEmpty()) }
+                        .ifBlank { extractVersionString(rel.name) }
+                        .ifBlank { rel.tagName.trim().removePrefix("v").removePrefix("V").trimEnd('-', '_') }
+                    Triple(rel, apkAsset, version)
+                }
+
+            val best = parsed.maxWithOrNull { a, b ->
+                val cmp = compareVersions(a.third, b.third)
+                if (cmp != 0) cmp
+                else {
+                    val aHasApk = if (a.second != null) 1 else 0
+                    val bHasApk = if (b.second != null) 1 else 0
+                    aHasApk.compareTo(bHasApk)
+                }
+            } ?: error("No valid release information found.")
+
+            val (release, apkAsset, latestClean) = best
+            val apkUrl = apkAsset?.downloadUrl ?: release.htmlUrl.ifBlank { RELEASES_WEB_URL }
+            AppUpdateInfo(
+                currentVersion = currentClean,
+                latestVersion = latestClean.ifBlank { currentClean },
+                hasUpdate = isNewerVersion(latestClean, currentClean),
+                changelog = release.body.trim().ifBlank { "Bug fixes and performance improvements." },
+                downloadUrl = apkUrl,
+                isDirectApk = apkAsset != null && apkAsset.downloadUrl.isNotBlank(),
+                apkSizeBytes = apkAsset?.size ?: 0L
+            )
+        }
+    }
+
+    private fun fetchJson(url: String, onSuccess: (String) -> Unit): Int {
+        return runCatching {
             val req = Request.Builder()
-                .url(LATEST_RELEASE_API)
+                .url(url)
                 .header("Accept", "application/vnd.github+json")
+                .header("Cache-Control", "no-cache")
+                .header("Pragma", "no-cache")
                 .header("User-Agent", "TeleVault-Android/${BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    error("No release update found (HTTP ${resp.code})")
+                if (resp.isSuccessful) {
+                    val text = resp.body?.string().orEmpty()
+                    if (text.isNotBlank()) onSuccess(text)
                 }
-                val text = resp.body?.string().orEmpty()
-                val release = json.decodeFromString<GitHubReleaseResponse>(text)
-                val latestClean = release.tagName.trim().removePrefix("v").removePrefix("V")
-                val currentClean = BuildConfig.VERSION_NAME.trim().removePrefix("v").removePrefix("V")
-                val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-                val apkUrl = apkAsset?.downloadUrl ?: release.htmlUrl.ifBlank { RELEASES_WEB_URL }
-                AppUpdateInfo(
-                    currentVersion = currentClean,
-                    latestVersion = latestClean.ifBlank { currentClean },
-                    hasUpdate = isNewerVersion(latestClean, currentClean),
-                    changelog = release.body.trim().ifBlank { "Bug fixes and performance improvements." },
-                    downloadUrl = apkUrl,
-                    isDirectApk = apkAsset != null && apkAsset.downloadUrl.isNotBlank(),
-                    apkSizeBytes = apkAsset?.size ?: 0L
-                )
+                resp.code
             }
-        }
+        }.getOrDefault(-1)
+    }
+
+    internal fun extractVersionString(raw: String): String {
+        if (raw.isBlank()) return ""
+        return VERSION_REGEX.find(raw)?.groupValues?.getOrNull(1).orEmpty()
     }
 
     fun canInstallPackages(context: Context): Boolean {
@@ -274,16 +342,23 @@ object UpdateChecker {
         }
     }
 
-    internal fun isNewerVersion(candidate: String, current: String): Boolean {
-        if (candidate.isBlank() || candidate == current) return false
+    internal fun compareVersions(candidate: String, current: String): Int {
+        if (candidate.isBlank() && current.isBlank()) return 0
+        if (candidate.isBlank()) return -1
+        if (current.isBlank()) return 1
         val a = candidate.split('.', '-', '_').map { it.toIntOrNull() ?: 0 }
         val b = current.split('.', '-', '_').map { it.toIntOrNull() ?: 0 }
         val maxLen = maxOf(a.size, b.size)
         for (i in 0 until maxLen) {
             val av = a.getOrElse(i) { 0 }
             val bv = b.getOrElse(i) { 0 }
-            if (av != bv) return av > bv
+            if (av != bv) return av.compareTo(bv)
         }
-        return false
+        return 0
+    }
+
+    internal fun isNewerVersion(candidate: String, current: String): Boolean {
+        if (candidate.isBlank() || candidate == current) return false
+        return compareVersions(candidate, current) > 0
     }
 }

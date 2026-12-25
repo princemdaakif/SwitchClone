@@ -16,11 +16,22 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlin.math.abs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -319,6 +330,8 @@ private fun TeleVaultAppRoot(
     val audioPlayerState by viewModel.audioPlayerState.collectAsStateWithLifecycle()
     val thumbnailCacheBytes by viewModel.thumbnailCacheBytes.collectAsStateWithLifecycle()
     val streamCacheBytes by viewModel.streamCacheBytes.collectAsStateWithLifecycle()
+    val workCacheBytes by viewModel.workCacheBytes.collectAsStateWithLifecycle()
+    val updatesCacheBytes by viewModel.updatesCacheBytes.collectAsStateWithLifecycle()
     val appUpdateInfo by viewModel.appUpdateInfo.collectAsStateWithLifecycle()
     val appUpdateInstallState by viewModel.appUpdateInstallState.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
@@ -518,32 +531,11 @@ private fun TeleVaultAppRoot(
                 testTag = "bottom_nav_home"
             ),
             TopLevelNavItem(
-                route = RoutePhotos,
-                label = "Photos",
-                selectedIcon = Icons.Rounded.PhotoLibrary,
-                unselectedIcon = Icons.Outlined.PhotoLibrary,
-                testTag = "bottom_nav_photos"
-            ),
-            TopLevelNavItem(
                 route = RouteFiles,
                 label = "Files",
                 selectedIcon = Icons.Rounded.Folder,
                 unselectedIcon = Icons.Outlined.Folder,
                 testTag = "bottom_nav_files"
-            ),
-            TopLevelNavItem(
-                route = RouteLockedFolder,
-                label = "Vault",
-                selectedIcon = Icons.Rounded.Lock,
-                unselectedIcon = Icons.Outlined.Lock,
-                testTag = "bottom_nav_vault"
-            ),
-            TopLevelNavItem(
-                route = RouteBackup,
-                label = "Backup",
-                selectedIcon = Icons.Rounded.Backup,
-                unselectedIcon = Icons.Outlined.Backup,
-                testTag = "bottom_nav_backup"
             )
         )
     }
@@ -552,13 +544,23 @@ private fun TeleVaultAppRoot(
     val currentDestination = navBackStackEntry?.destination
     val isTopLevelRoute = currentDestination?.hierarchy?.any { dest ->
         dest.hasRoute(RouteHome::class) ||
-            dest.hasRoute(RoutePhotos::class) ||
-            dest.hasRoute(RouteFiles::class) ||
-            dest.hasRoute(RouteLockedFolder::class) ||
-            dest.hasRoute(RouteBackup::class)
+            dest.hasRoute(RouteFiles::class)
     } == true
 
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val swipeThresholdPx = remember(density) { with(density) { 88.dp.toPx() } }
+
+    val currentTabIndex = remember(currentDestination, topLevelNavItems) {
+        topLevelNavItems.indexOfFirst { item ->
+            currentDestination?.hierarchy?.any { it.hasRoute(item.route::class) } == true
+        }
+    }
+
     val navigateToTopLevel: (Any) -> Unit = { route ->
+        if (settings.soundHapticsEnabled) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
@@ -1066,21 +1068,79 @@ private fun TeleVaultAppRoot(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .pointerInput(isTopLevelRoute, currentTabIndex, swipeThresholdPx) {
+                    if (!isTopLevelRoute || currentTabIndex < 0) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startX = down.position.x
+                        val startY = down.position.y
+                        var lastDx = 0f
+                        var lastDy = 0f
+                        var multiTouch = false
+                        var abortedByChild = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.size > 1) {
+                                multiTouch = true
+                            }
+                            val primary = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (primary.isConsumed && abs(primary.position.x - startX) > 12f) {
+                                abortedByChild = true
+                            }
+                            lastDx = primary.position.x - startX
+                            lastDy = primary.position.y - startY
+                            if (!primary.pressed) break
+                        }
+                        if (!multiTouch &&
+                            !abortedByChild &&
+                            abs(lastDx) >= swipeThresholdPx &&
+                            abs(lastDx) > abs(lastDy) * 2.2f
+                        ) {
+                            val targetIndex = if (lastDx < 0f) currentTabIndex + 1 else currentTabIndex - 1
+                            if (targetIndex in topLevelNavItems.indices) {
+                                navigateToTopLevel(topLevelNavItems[targetIndex].route)
+                            }
+                        }
+                    }
+                }
         ) {
             NavHost(
                 navController = navController,
                 startDestination = startDest,
                 enterTransition = {
                     val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
-                    if (settings.animationsEnabled) {
-                        fadeIn(tween(180, easing = m3Easing)) +
-                            androidx.compose.animation.scaleIn(initialScale = 0.98f, animationSpec = tween(180, easing = m3Easing))
-                    } else androidx.compose.animation.EnterTransition.None
+                    if (!settings.animationsEnabled) {
+                        androidx.compose.animation.EnterTransition.None
+                    } else {
+                        val fromIdx = topLevelNavItems.indexOfFirst { initialState.destination.hasRoute(it.route::class) }
+                        val toIdx = topLevelNavItems.indexOfFirst { targetState.destination.hasRoute(it.route::class) }
+                        if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                            val dir = if (toIdx > fromIdx) 1 else -1
+                            slideInHorizontally(
+                                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+                            ) { fullWidth -> (fullWidth * 0.22f * dir).toInt() } + fadeIn(tween(180, easing = m3Easing))
+                        } else {
+                            fadeIn(tween(180, easing = m3Easing)) +
+                                androidx.compose.animation.scaleIn(initialScale = 0.98f, animationSpec = tween(180, easing = m3Easing))
+                        }
+                    }
                 },
                 exitTransition = {
                     val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
-                    if (settings.animationsEnabled) fadeOut(tween(140, easing = m3Easing))
-                    else androidx.compose.animation.ExitTransition.None
+                    if (!settings.animationsEnabled) {
+                        androidx.compose.animation.ExitTransition.None
+                    } else {
+                        val fromIdx = topLevelNavItems.indexOfFirst { initialState.destination.hasRoute(it.route::class) }
+                        val toIdx = topLevelNavItems.indexOfFirst { targetState.destination.hasRoute(it.route::class) }
+                        if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                            val dir = if (toIdx > fromIdx) -1 else 1
+                            slideOutHorizontally(
+                                animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)
+                            ) { fullWidth -> (fullWidth * 0.16f * dir).toInt() } + fadeOut(tween(140, easing = m3Easing))
+                        } else {
+                            fadeOut(tween(140, easing = m3Easing))
+                        }
+                    }
                 },
                 popEnterTransition = {
                     val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
@@ -1129,23 +1189,16 @@ private fun TeleVaultAppRoot(
                 }
 
                 composable<RouteHome> {
-                    var debouncedHomeSearch by remember { mutableStateOf("") }
-                    LaunchedEffect(globalSearchQuery) {
-                        if (globalSearchQuery.isBlank()) {
-                            debouncedHomeSearch = ""
-                        } else {
-                            kotlinx.coroutines.delay(250)
-                            debouncedHomeSearch = globalSearchQuery
+                    val totalPhotosCount = remember(galleryMediaItems) { galleryMediaItems.count { !it.isVideo } }
+                    val totalVideosCount = remember(galleryMediaItems) { galleryMediaItems.count { it.isVideo } }
+                    val backedUpMediaCount = remember(galleryMediaItems) {
+                        galleryMediaItems.count {
+                            it.syncState == com.televault.aakif.data.model.MediaSyncState.BACKED_UP ||
+                                it.syncState == com.televault.aakif.data.model.MediaSyncState.CLOUD_ONLY
                         }
                     }
-                    val q = debouncedHomeSearch.trim().lowercase()
-                    val filteredPhotos = remember(galleryMediaItems, q) {
-                        if (q.isEmpty()) galleryMediaItems.take(12)
-                        else galleryMediaItems.filter { it.displayName.lowercase().contains(q) }.take(12)
-                    }
-                    val filteredFiles = remember(cloudVaultEntries, q) {
-                        if (q.isEmpty()) cloudVaultEntries.take(8)
-                        else cloudVaultEntries.filter { it.originalFileName.lowercase().contains(q) }.take(8)
+                    val lockedItemsCount = remember(lockedCloudEntries, lockedGalleryItems) {
+                        lockedCloudEntries.size + lockedGalleryItems.size
                     }
                     HomeScreen(
                         telegramLinked = settings.telegramLinked,
@@ -1157,8 +1210,15 @@ private fun TeleVaultAppRoot(
                         cloudStorageUsedBytes = cloudStorageUsedBytes,
                         lastBackupTimestampMillis = settings.lastBackupTimestampMillis,
                         photoBackupSchedule = settings.photoBackupSchedule,
-                        recentPhotos = filteredPhotos,
-                        recentFiles = filteredFiles,
+                        recentPhotos = galleryMediaItems,
+                        recentFiles = cloudVaultEntries,
+                        totalPhotosCount = totalPhotosCount,
+                        totalVideosCount = totalVideosCount,
+                        backedUpMediaCount = backedUpMediaCount,
+                        totalFilesCount = cloudVaultEntries.size,
+                        lockedItemsCount = lockedItemsCount,
+                        availableUpdate = appUpdateInfo,
+                        onOpenUpdateClick = { viewModel.checkForAppUpdates() },
                         cloudProgress = cloudProgress,
                         backupRuns = cloudBackupRuns,
                         restoreQueue = restoreQueueItems,
@@ -1175,21 +1235,14 @@ private fun TeleVaultAppRoot(
                         onDismissFailedTransfer = { viewModel.dismissFailedCloudProgress() },
                         onOpenPhotosClick = {
                             viewModel.updatePhotoAlbumFilter(PhotoAlbumFilter.ALL)
-                            navigateToTopLevel(RoutePhotos)
+                            navController.navigate(RoutePhotos) { launchSingleTop = true }
                         },
-                        onOpenVideosClick = {
-                            viewModel.updatePhotoAlbumFilter(PhotoAlbumFilter.VIDEOS)
-                            navigateToTopLevel(RoutePhotos)
-                        },
-                        onOpenDocumentsClick = {
-                            filesInitialSource = FileManagerSource.DEVICE
-                            filesInitialCategory = FileCategoryFilter.DOCUMENTS
-                            filesNavNonce++
-                            navigateToTopLevel(RouteFiles)
+                        onOpenVaultClick = {
+                            navController.navigate(RouteLockedFolder) { launchSingleTop = true }
                         },
                         onOpenAppBackupsClick = {
                             viewModel.refreshAppDataBackups()
-                            navigateToTopLevel(RouteBackup)
+                            navController.navigate(RouteBackup) { launchSingleTop = true }
                         },
                         onOpenFilesClick = {
                             filesInitialSource = null
@@ -1208,8 +1261,7 @@ private fun TeleVaultAppRoot(
                         },
                         onConnectTelegramClick = { showTelegramConnectDialog = true },
                         onTogglePauseCloud = { viewModel.togglePauseCloudTransfer() },
-                        onCancelCloud = { viewModel.cancelCloudTransfer() },
-                        isLoading = isLoadingDrive || isSyncingGallery
+                        onCancelCloud = { viewModel.cancelCloudTransfer() }
                     )
                 }
 
@@ -1280,7 +1332,8 @@ private fun TeleVaultAppRoot(
                                 requestDeleteOriginalGalleryUris(localUris)
                             }
                         },
-                        cloudProgress = cloudProgress
+                        cloudProgress = cloudProgress,
+                        onBack = { navController.popBackStack() }
                     )
                 }
 
@@ -1491,6 +1544,9 @@ private fun TeleVaultAppRoot(
                         onResetPreferences = { viewModel.resetPreferencesToDefaults() },
                         thumbnailCacheBytes = thumbnailCacheBytes,
                         streamCacheBytes = streamCacheBytes,
+                        workCacheBytes = workCacheBytes,
+                        updatesCacheBytes = updatesCacheBytes,
+                        onClearCacheCategory = { category -> viewModel.clearCacheCategory(category) },
                         onUpdateCacheLimitPreset = { viewModel.updateCacheLimitPreset(it) },
                         onUpdateParallelDownloadStreams = { viewModel.updateParallelDownloadStreams(it) },
                         onUpdatePhotoBackupSchedule = { viewModel.updatePhotoBackupSchedule(it) },

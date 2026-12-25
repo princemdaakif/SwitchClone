@@ -117,6 +117,7 @@ import com.televault.aakif.backup.ShizukuEngineStatus
 import com.televault.aakif.backup.TelegramChunkPreset
 import com.televault.aakif.data.local.AppSettings
 import com.televault.aakif.data.model.AppLanguage
+import com.televault.aakif.backup.CacheCategory
 import com.televault.aakif.data.model.CacheLimitPreset
 import com.televault.aakif.data.model.NetworkPerformanceMode
 import com.televault.aakif.data.model.PhotoBackupSchedule
@@ -141,6 +142,7 @@ private enum class ActiveSettingsSheet {
     LANGUAGE,
     DEVICE_NAME,
     CACHE_LIMIT,
+    CACHE_CLEANER,
     NETWORK_MODE,
     CHUNK_SIZE,
     PARALLEL_STREAMS,
@@ -190,6 +192,9 @@ fun SettingsScreen(
     onResetPreferences: () -> Unit,
     thumbnailCacheBytes: Long = 0L,
     streamCacheBytes: Long = 0L,
+    workCacheBytes: Long = 0L,
+    updatesCacheBytes: Long = 0L,
+    onClearCacheCategory: (CacheCategory) -> Unit = { if (it == CacheCategory.ALL) onClearCache() },
     onUpdateCacheLimitPreset: (CacheLimitPreset) -> Unit = {},
     onUpdateParallelDownloadStreams: (Int) -> Unit = {},
     onUpdatePhotoBackupSchedule: (PhotoBackupSchedule) -> Unit = {},
@@ -518,6 +523,182 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     ) { Text("Close") }
+                }
+            }
+        }
+        ActiveSettingsSheet.CACHE_CLEANER -> {
+            val totalKnown = (thumbnailCacheBytes + streamCacheBytes + workCacheBytes + updatesCacheBytes)
+                .coerceAtLeast(cacheBytes)
+            ModalBottomSheet(
+                onDismissRequest = { activeSheet = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 28.dp)
+                        .testTag("cache_cleaner_sheet")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Cache Cleaner",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Clear local copies by category. Your Telegram cloud files stay untouched.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Total Local Cache",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = Formatters.formatBytes(totalKnown),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.CleaningServices,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+
+                    data class CacheRowSpec(
+                        val category: CacheCategory,
+                        val title: String,
+                        val subtitle: String,
+                        val bytes: Long,
+                        val tag: String
+                    )
+                    val rows = listOf(
+                        CacheRowSpec(
+                            CacheCategory.THUMBNAILS,
+                            "Thumbnails & Grid Previews",
+                            "Low-res gallery & cloud card images",
+                            thumbnailCacheBytes,
+                            "clear_cache_thumbnails"
+                        ),
+                        CacheRowSpec(
+                            CacheCategory.STREAM_PREVIEWS,
+                            "Streamed HD Previews",
+                            "Cached Ultra HD photos & video chunks",
+                            streamCacheBytes,
+                            "clear_cache_streams"
+                        ),
+                        CacheRowSpec(
+                            CacheCategory.WORK_FILES,
+                            "Upload & Restore Temp",
+                            "Staging files from finished or paused transfers",
+                            workCacheBytes,
+                            "clear_cache_work"
+                        ),
+                        CacheRowSpec(
+                            CacheCategory.UPDATES_TEMP,
+                            "Downloaded Update APKs",
+                            "Old installer packages saved in cache",
+                            updatesCacheBytes,
+                            "clear_cache_updates"
+                        )
+                    )
+
+                    rows.forEach { row ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = row.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "${Formatters.formatBytes(row.bytes)} • ${row.subtitle}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onClearCacheCategory(row.category) },
+                                    enabled = row.bytes > 0L,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag(row.tag)
+                                ) {
+                                    Text(
+                                        text = if (row.bytes > 0L) "Clear" else "Clean",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = { activeSheet = null },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        ) { Text("Done") }
+                        Button(
+                            onClick = {
+                                onClearCacheCategory(CacheCategory.ALL)
+                            },
+                            enabled = totalKnown > 0L,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .heightIn(min = 48.dp)
+                                .testTag("clear_cache_all_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CleaningServices,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Clear All", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
@@ -1033,10 +1214,14 @@ fun SettingsScreen(
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.CleaningServices,
-                                    title = "Clear Local Cache",
-                                    subtitle = "${Formatters.formatBytes(cacheBytes)} cached locally (cloud files untouched)",
-                                    trailingText = "Clear",
-                                    onClick = onClearCache
+                                    title = "Cache Cleaner",
+                                    subtitle = "${Formatters.formatBytes(cacheBytes)} cached across thumbnails, previews & temp",
+                                    trailingText = "Manage",
+                                    onClick = {
+                                        onRefreshStorage()
+                                        activeSheet = ActiveSettingsSheet.CACHE_CLEANER
+                                    },
+                                    modifier = Modifier.testTag("settings_cache_cleaner_row")
                                 )
                                 M3SettingsDivider()
                                 M3SettingsRow(

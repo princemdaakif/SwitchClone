@@ -1,6 +1,7 @@
 package com.televault.aakif.ui.screens
 
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,22 +24,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -71,9 +75,9 @@ import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.ui.components.BackupQueueBottomSheet
 import com.televault.aakif.ui.components.CloudLiveProgressBanner
 import com.televault.aakif.ui.components.GoogleSearchAvatarTopBar
-import com.televault.aakif.ui.components.HomeRecentShimmerSkeleton
 import com.televault.aakif.ui.theme.AmberBadge
 import com.televault.aakif.ui.theme.MintSuccess
+import com.televault.aakif.util.AppUpdateInfo
 import com.televault.aakif.util.Formatters
 import com.televault.aakif.util.SearchQueryMatcher
 import java.io.File
@@ -81,7 +85,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private sealed class HomeRecentItem(
+private sealed class HomeSearchResultItem(
     val id: String,
     val title: String,
     val subtitle: String,
@@ -89,7 +93,7 @@ private sealed class HomeRecentItem(
     val mimeType: String,
     val thumbModel: Any?
 ) {
-    class FileItem(val entry: CloudVaultEntryEntity, thumb: Any?) : HomeRecentItem(
+    class FileItem(val entry: CloudVaultEntryEntity, thumb: Any?) : HomeSearchResultItem(
         id = "file_${entry.backupId}",
         title = entry.originalFileName,
         subtitle = "${Formatters.formatBytes(entry.totalPlainSizeBytes)} • ${Formatters.formatTimestamp(entry.dateModifiedMillis)}",
@@ -98,7 +102,7 @@ private sealed class HomeRecentItem(
         thumbModel = thumb
     )
 
-    class PhotoItem(val media: GalleryMediaEntity, thumb: Any?) : HomeRecentItem(
+    class PhotoItem(val media: GalleryMediaEntity, thumb: Any?) : HomeSearchResultItem(
         id = "photo_${media.mediaKey}",
         title = media.displayName,
         subtitle = "${Formatters.formatBytes(media.sizeBytes)} • ${media.bucketName}",
@@ -109,11 +113,11 @@ private sealed class HomeRecentItem(
 }
 
 /**
- * Clean, spacious Google Drive / MEGA / TeraBox style Home screen:
- * - Pill search bar ("Search in TeleVault") + Profile Avatar
- * - Single clean tonal Cloud Hero Card ("TeleVault Cloud • Unlimited", last backup time, subtle progress, Back Up Now)
- * - 1 compact row of 4 Quick Tiles (Photos, Videos, Documents, App Backups)
- * - Clean Recent section (latest 6–8 backed-up items with thumbnails + "See all" link)
+ * Clean, restrained, native-feeling Home hub:
+ * - Search bar with drawer menu & account avatar
+ * - Single bordered Cloud Status card with grounded Back Up Now action & transfer queue access
+ * - Grouped Library navigation list (Photos & Videos, Files & Documents, Private Vault, Device & App Backup)
+ * - Compact Backup Status strip when gallery items exist (no Recent list clutter)
  */
 @Composable
 fun HomeScreen(
@@ -128,6 +132,15 @@ fun HomeScreen(
     photoBackupSchedule: PhotoBackupSchedule = PhotoBackupSchedule.OFF,
     recentPhotos: List<GalleryMediaEntity> = emptyList(),
     recentFiles: List<CloudVaultEntryEntity> = emptyList(),
+    totalPhotosCount: Int = recentPhotos.count { !it.isVideo },
+    totalVideosCount: Int = recentPhotos.count { it.isVideo },
+    backedUpMediaCount: Int = recentPhotos.count {
+        it.syncState == MediaSyncState.BACKED_UP || it.syncState == MediaSyncState.CLOUD_ONLY
+    },
+    totalFilesCount: Int = recentFiles.size,
+    lockedItemsCount: Int = 0,
+    availableUpdate: AppUpdateInfo? = null,
+    onOpenUpdateClick: () -> Unit = {},
     cloudProgress: CloudBackupProgressState,
     backupRuns: List<CloudBackupRunEntity> = emptyList(),
     restoreQueue: List<RestoreQueueEntry> = emptyList(),
@@ -141,16 +154,14 @@ fun HomeScreen(
     onRetryFailedTransfer: () -> Unit = onRetryQueueClick,
     onDismissFailedTransfer: () -> Unit = {},
     onOpenPhotosClick: () -> Unit,
-    onOpenVideosClick: () -> Unit = onOpenPhotosClick,
-    onOpenDocumentsClick: () -> Unit = {},
+    onOpenVaultClick: () -> Unit = {},
     onOpenAppBackupsClick: () -> Unit = {},
     onOpenFilesClick: () -> Unit,
     onOpenPhotoItem: (GalleryMediaEntity) -> Unit = {},
     onOpenFileItem: (CloudVaultEntryEntity) -> Unit = {},
     onConnectTelegramClick: () -> Unit,
     onTogglePauseCloud: () -> Unit,
-    onCancelCloud: () -> Unit,
-    isLoading: Boolean = false
+    onCancelCloud: () -> Unit
 ) {
     var showBackupQueueSheet by remember { mutableStateOf(false) }
 
@@ -182,9 +193,10 @@ fun HomeScreen(
         }
     }
 
-    val recentItems = remember(recentFiles, recentPhotos, searchQuery) {
+    val searchResults = remember(recentFiles, recentPhotos, searchQuery) {
         val q = searchQuery.trim()
-        val fileRecents = recentFiles
+        if (q.isEmpty()) return@remember emptyList()
+        val fileHits = recentFiles
             .filter {
                 SearchQueryMatcher.matches(
                     query = q,
@@ -198,9 +210,9 @@ fun HomeScreen(
                 val thumb: Any? = entry.thumbnailLocalPath.takeIf { it.isNotBlank() }
                     ?.let(::File)
                     ?.takeIf { it.exists() }
-                HomeRecentItem.FileItem(entry, thumb)
+                HomeSearchResultItem.FileItem(entry, thumb)
             }
-        val photoRecents = recentPhotos
+        val photoHits = recentPhotos
             .filter {
                 SearchQueryMatcher.matches(
                     query = q,
@@ -210,60 +222,25 @@ fun HomeScreen(
                     extraText = "${it.bucketName} ${if (it.isVideo) "video" else "photo"}"
                 )
             }
-            .filter { media ->
-                fileRecents.none { it.entry.backupId == media.cloudBackupId }
-            }
+            .filter { media -> fileHits.none { it.entry.backupId == media.cloudBackupId } }
             .map { media ->
                 val thumb: Any? = when {
                     media.thumbnailPath.isNotBlank() && File(media.thumbnailPath).exists() -> File(media.thumbnailPath)
                     media.localUri.isNotBlank() -> Uri.parse(media.localUri)
                     else -> null
                 }
-                HomeRecentItem.PhotoItem(media, thumb)
+                HomeSearchResultItem.PhotoItem(media, thumb)
             }
-        val merged = (fileRecents + photoRecents).sortedByDescending { it.timestampMillis }
-        if (q.isEmpty()) merged.take(8) else merged.take(24)
+        (fileHits + photoHits).sortedByDescending { it.timestampMillis }.take(30)
     }
 
-    val insights = remember(recentFiles, recentPhotos, cloudStorageUsedBytes) {
-        var photosBytes = 0L
-        var videosBytes = 0L
-        var docsBytes = 0L
-        var appsBytes = 0L
-        var otherBytes = 0L
-        recentFiles.forEach { entry ->
-            val size = entry.totalPlainSizeBytes.coerceAtLeast(0L)
-            val ext = entry.originalFileName.substringAfterLast('.', "").lowercase(Locale.US)
-            val mime = entry.mimeType.lowercase(Locale.US)
-            when {
-                mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "heic", "gif") -> photosBytes += size
-                mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "avi", "webm") -> videosBytes += size
-                ext == "apk" || entry.categoryId.contains("APP", ignoreCase = true) -> appsBytes += size
-                mime.startsWith("text/") || ext in setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv") -> docsBytes += size
-                else -> otherBytes += size
-            }
-        }
-        val totalGallery = recentPhotos.size
-        val backedUpGallery = recentPhotos.count {
-            it.syncState == MediaSyncState.BACKED_UP || it.syncState == MediaSyncState.CLOUD_ONLY
-        }
-        val pendingGallery = (totalGallery - backedUpGallery).coerceAtLeast(0)
-        val pct = if (totalGallery > 0) (backedUpGallery * 100) / totalGallery else if (recentFiles.isNotEmpty()) 100 else 0
-        val breakdownTotal = (photosBytes + videosBytes + docsBytes + appsBytes + otherBytes).coerceAtLeast(1L)
-        HomeInsightsSummary(
-            protectionPercent = pct,
-            backedUpGalleryCount = backedUpGallery,
-            totalGalleryCount = totalGallery,
-            pendingGalleryCount = pendingGallery,
-            totalFilesCount = recentFiles.size,
-            photosBytes = photosBytes,
-            videosBytes = videosBytes,
-            docsBytes = docsBytes,
-            appsBytes = appsBytes,
-            otherBytes = otherBytes,
-            breakdownTotalBytes = breakdownTotal
-        )
-    }
+    val totalMediaCount = (totalPhotosCount + totalVideosCount).coerceAtLeast(0)
+    val pendingMediaCount = (totalMediaCount - backedUpMediaCount).coerceAtLeast(0)
+    val mediaFraction = if (totalMediaCount > 0) {
+        (backedUpMediaCount.toFloat() / totalMediaCount.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    val hairlineBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
     Box(
         contentAlignment = Alignment.TopCenter,
@@ -275,7 +252,7 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 760.dp)
+                .widthIn(max = 680.dp)
         ) {
             Spacer(Modifier.height(10.dp))
             GoogleSearchAvatarTopBar(
@@ -288,123 +265,237 @@ fun HomeScreen(
             )
 
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                // 1 Clean Cloud Hero Card
-                item(key = "home_status_card", contentType = "status_card") {
-                    val hasAttention = telegramLinked && !cloudProgress.isRunning &&
-                        (attentionRuns.isNotEmpty() || attentionRestores.isNotEmpty())
-                    val statusTint = when {
-                        hasAttention -> AmberBadge
-                        telegramLinked && lastBackupTimestampMillis > 0L -> MintSuccess
-                        else -> MaterialTheme.colorScheme.primary
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                        tonalElevation = 1.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_status_card")
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.padding(18.dp)
+                if (searchQuery.isNotBlank()) {
+                    // Active Search Results
+                    item(key = "home_search_hdr") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                            Text(
+                                text = "Results (${searchResults.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = { onSearchQueryChange("") },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+
+                    if (searchResults.isEmpty()) {
+                        item(key = "home_search_empty") {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = hairlineBorder,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(46.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                hasAttention -> AmberBadge.copy(alpha = 0.16f)
-                                                telegramLinked && lastBackupTimestampMillis > 0L -> MintSuccess.copy(alpha = 0.16f)
-                                                else -> MaterialTheme.colorScheme.primaryContainer
-                                            }
-                                        )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(24.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = when {
-                                            !telegramLinked -> Icons.Rounded.CloudOff
-                                            hasAttention -> Icons.Rounded.ErrorOutline
-                                            else -> Icons.Rounded.CloudDone
-                                        },
-                                        contentDescription = null,
-                                        tint = statusTint,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "TeleVault Cloud • Unlimited",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = "No matching files found",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = when {
-                                            !telegramLinked -> "Connect Telegram for private unlimited backup"
-                                            cloudProgress.isRunning -> buildString {
-                                                append("${(cloudProgress.progressFraction * 100f).toInt()}%")
-                                                if (cloudProgress.etaSeconds > 0L) {
-                                                    append(" • ETA ${Formatters.formatEta(cloudProgress.etaSeconds)}")
-                                                }
-                                                append(" • ${cloudProgress.operationLabel.ifBlank { "Syncing" }}")
-                                            }
-                                            hasAttention -> {
-                                                val count = attentionRuns.size + attentionRestores.size
-                                                if (count == 1) "1 transfer paused • Tap Retry to resume"
-                                                else "$count transfers paused • Tap Retry to resume"
-                                            }
-                                            lastBackupTimestampMillis > 0L -> buildString {
-                                                append("All backed up • $lastBackupText")
-                                                if (cloudStorageUsedBytes > 0L) {
-                                                    append(" • ${Formatters.formatBytes(cloudStorageUsedBytes)}")
-                                                }
-                                            }
-                                            else -> buildString {
-                                                append("Ready to back up")
-                                                if (photoBackupSchedule != PhotoBackupSchedule.OFF) append(" • Auto on")
-                                            }
-                                        },
+                                        text = "Try searching by filename, type (pdf, video, apk), or month.",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                if (telegramLinked && (backupRuns.isNotEmpty() || restoreQueue.isNotEmpty() || cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED)) {
-                                    TextButton(
-                                        onClick = { showBackupQueueSheet = true },
-                                        modifier = Modifier.testTag("home_queue_button")
+                            }
+                        }
+                    } else {
+                        items(searchResults, key = { it.id }) { item ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = hairlineBorder,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 64.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        when (item) {
+                                            is HomeSearchResultItem.FileItem -> onOpenFileItem(item.entry)
+                                            is HomeSearchResultItem.PhotoItem -> onOpenPhotoItem(item.media)
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
                                     ) {
-                                        Text("Queue", fontWeight = FontWeight.SemiBold)
+                                        if (item.thumbModel != null) {
+                                            AsyncImage(
+                                                model = item.thumbModel,
+                                                contentDescription = item.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            val icon = when {
+                                                item.mimeType.startsWith("image/") -> Icons.Rounded.Image
+                                                item.mimeType.startsWith("video/") -> Icons.Rounded.VideoLibrary
+                                                else -> Icons.Rounded.Description
+                                            }
+                                            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
+                        }
+                    }
+                } else {
+                    // 1. Calm Cloud Storage Status Card
+                    item(key = "home_status_card") {
+                        val hasAttention = telegramLinked && !cloudProgress.isRunning &&
+                            (attentionRuns.isNotEmpty() || attentionRestores.isNotEmpty())
+                        val statusDotColor = when {
+                            !telegramLinked -> MaterialTheme.colorScheme.outline
+                            hasAttention -> AmberBadge
+                            cloudProgress.isRunning -> MaterialTheme.colorScheme.primary
+                            else -> MintSuccess
+                        }
+                        val statusLabel = when {
+                            !telegramLinked -> "Not connected"
+                            hasAttention -> {
+                                val count = attentionRuns.size + attentionRestores.size
+                                if (count == 1) "1 transfer paused" else "$count transfers paused"
+                            }
+                            cloudProgress.isRunning -> "Syncing…"
+                            lastBackupTimestampMillis > 0L -> "Synced"
+                            else -> "Ready"
+                        }
 
-                            if (cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED) {
-                                CloudLiveProgressBanner(
-                                    state = cloudProgress,
-                                    onTogglePause = onTogglePauseCloud,
-                                    onCancel = onCancelCloud,
-                                    onRetry = onRetryFailedTransfer,
-                                    onDismiss = onDismissFailedTransfer
-                                )
-                            } else {
-                                if (hasAttention) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = hairlineBorder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_status_card")
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier.padding(18.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(statusDotColor)
+                                            )
+                                            Text(
+                                                text = "TeleVault Cloud",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = statusLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = statusDotColor,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                        Text(
+                                            text = when {
+                                                !telegramLinked -> "Connect your Telegram account for private encrypted storage."
+                                                cloudProgress.isRunning -> buildString {
+                                                    append("${(cloudProgress.progressFraction * 100f).toInt()}%")
+                                                    if (cloudProgress.etaSeconds > 0L) {
+                                                        append(" • ETA ${Formatters.formatEta(cloudProgress.etaSeconds)}")
+                                                    }
+                                                    if (cloudProgress.operationLabel.isNotBlank()) {
+                                                        append(" • ${cloudProgress.operationLabel}")
+                                                    }
+                                                }
+                                                cloudStorageUsedBytes > 0L -> "${Formatters.formatBytes(cloudStorageUsedBytes)} stored • $lastBackupText"
+                                                else -> lastBackupText
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    if (telegramLinked && (backupRuns.isNotEmpty() || restoreQueue.isNotEmpty() || cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED)) {
+                                        TextButton(
+                                            onClick = { showBackupQueueSheet = true },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("home_queue_button")
+                                        ) {
+                                            Text("Queue", fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+                                }
+
+                                if (cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED) {
+                                    CloudLiveProgressBanner(
+                                        state = cloudProgress,
+                                        onTogglePause = onTogglePauseCloud,
+                                        onCancel = onCancelCloud,
+                                        onRetry = onRetryFailedTransfer,
+                                        onDismiss = onDismissFailedTransfer
+                                    )
+                                } else if (hasAttention) {
                                     Button(
                                         onClick = onRetryQueueClick,
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = AmberBadge,
                                             contentColor = Color.Black
@@ -414,18 +505,14 @@ fun HomeScreen(
                                             .height(48.dp)
                                             .testTag("home_retry_queue_button")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Refresh,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text(text = "Retry Backup", fontWeight = FontWeight.Bold)
+                                        Text("Resume Backup", fontWeight = FontWeight.SemiBold)
                                     }
                                 } else {
                                     Button(
                                         onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(48.dp)
@@ -439,150 +526,6 @@ fun HomeScreen(
                                         Spacer(Modifier.width(8.dp))
                                         Text(
                                             text = if (telegramLinked) "Back Up Now" else "Connect Telegram",
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 4 Simple Quick Tiles (1 Compact Row)
-                if (searchQuery.isBlank()) {
-                    item(key = "home_quick_tiles", contentType = "quick_tiles") {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            HomeQuickTile(
-                                icon = Icons.Rounded.PhotoLibrary,
-                                label = "Photos",
-                                onClick = onOpenPhotosClick,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("home_tile_photos")
-                            )
-                            HomeQuickTile(
-                                icon = Icons.Rounded.VideoLibrary,
-                                label = "Videos",
-                                onClick = onOpenVideosClick,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("home_tile_videos")
-                            )
-                            HomeQuickTile(
-                                icon = Icons.Rounded.Description,
-                                label = "Documents",
-                                onClick = onOpenDocumentsClick,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("home_tile_documents")
-                            )
-                            HomeQuickTile(
-                                icon = Icons.Rounded.Chat,
-                                label = "App Backups",
-                                onClick = onOpenAppBackupsClick,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("home_tile_app_backups")
-                            )
-                        }
-                    }
-                }
-
-                // Richer Backup Insights Card (protection ring + segmented storage bar)
-                if (searchQuery.isBlank() && (recentFiles.isNotEmpty() || recentPhotos.isNotEmpty())) {
-                    item(key = "home_backup_insights", contentType = "insights_card") {
-                        HomeBackupInsightsCard(
-                            insights = insights,
-                            autoBackupEnabled = photoBackupSchedule != PhotoBackupSchedule.OFF,
-                            onBackUpPendingClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
-                            onOpenStorageClick = onOpenFilesClick
-                        )
-                    }
-                }
-
-                // Clean Recent Section (latest 6–8 items + "See all")
-                item(key = "home_recent_hdr") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = if (searchQuery.isBlank()) "Recent" else "Search Results",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (searchQuery.isBlank()) {
-                            Text(
-                                text = "See all",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(onClick = onOpenFilesClick)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .testTag("home_recent_see_all")
-                            )
-                        }
-                    }
-                }
-
-                if (recentItems.isEmpty() && isLoading) {
-                    item(key = "home_loading_recent") {
-                        HomeRecentShimmerSkeleton(itemCount = 4)
-                    }
-                } else if (recentItems.isEmpty()) {
-                    item(key = "home_empty_recent") {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(24.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Backup,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(38.dp)
-                                )
-                                Text(
-                                    text = if (searchQuery.isBlank()) "No recent backups yet" else "No matching items found",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Back up photos and files to access them anytime.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (searchQuery.isNotBlank()) {
-                                    Button(
-                                        onClick = { onSearchQueryChange("") },
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("home_empty_cta_button")
-                                    ) {
-                                        Text("Clear Search", fontWeight = FontWeight.SemiBold)
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("home_empty_cta_button")
-                                    ) {
-                                        Text(
-                                            text = if (telegramLinked) "Back Up Now" else "Connect Telegram",
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
@@ -590,68 +533,206 @@ fun HomeScreen(
                             }
                         }
                     }
-                } else {
-                    items(recentItems, key = { it.id }) { item ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(68.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable {
-                                    when (item) {
-                                        is HomeRecentItem.FileItem -> onOpenFileItem(item.entry)
-                                        is HomeRecentItem.PhotoItem -> onOpenPhotoItem(item.media)
-                                    }
-                                }
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
+
+                    // 2. Subtle In-App Update Strip (only when a newer release exists)
+                    if (availableUpdate?.hasUpdate == true) {
+                        item(key = "home_update_banner") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onOpenUpdateClick)
+                                    .testTag("home_update_available_row")
                             ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
                                 ) {
-                                    if (item.thumbModel != null) {
-                                        AsyncImage(
-                                            model = item.thumbModel,
-                                            contentDescription = item.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
+                                    Icon(
+                                        imageVector = Icons.Rounded.SystemUpdate,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Update available • v${availableUpdate.latestVersion}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
                                         )
-                                    } else {
-                                        val icon = when {
-                                            item.mimeType.startsWith("image/") -> Icons.Rounded.Image
-                                            item.mimeType.startsWith("video/") -> Icons.Rounded.VideoLibrary
-                                            else -> Icons.Rounded.Description
-                                        }
-                                        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Text(
+                                            text = "Tap to view what's new and install in-place",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = "Open update",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
                                 }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                            }
+                        }
+                    }
+
+                    // 3. Clean Grouped Library Navigation (gives 1-tap access to Photos, Files, Vault & Backup)
+                    item(key = "home_library_section") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Library",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = hairlineBorder,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column {
+                                    val photosSubtitle = when {
+                                        totalMediaCount == 0 -> "Gallery timeline & auto-backup"
+                                        totalVideosCount > 0 -> "$totalPhotosCount photos • $totalVideosCount videos"
+                                        else -> "$totalPhotosCount photos"
+                                    }
+                                    LibraryListRow(
+                                        icon = Icons.Rounded.PhotoLibrary,
+                                        title = "Photos & Videos",
+                                        subtitle = photosSubtitle,
+                                        onClick = onOpenPhotosClick,
+                                        testTag = "home_tile_photos"
                                     )
-                                    Text(
-                                        text = item.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                        modifier = Modifier.padding(start = 58.dp)
                                     )
+                                    val filesSubtitle = if (totalFilesCount > 0) {
+                                        "$totalFilesCount backed-up file(s) • ${Formatters.formatBytes(cloudStorageUsedBytes)}"
+                                    } else {
+                                        "Browse cloud and device files"
+                                    }
+                                    LibraryListRow(
+                                        icon = Icons.Rounded.Folder,
+                                        title = "Files & Documents",
+                                        subtitle = filesSubtitle,
+                                        onClick = onOpenFilesClick,
+                                        testTag = "home_tile_documents"
+                                    )
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                        modifier = Modifier.padding(start = 58.dp)
+                                    )
+                                    val vaultSubtitle = if (lockedItemsCount > 0) {
+                                        "$lockedItemsCount private item(s) • PIN & biometric"
+                                    } else {
+                                        "PIN & biometric protected folder"
+                                    }
+                                    LibraryListRow(
+                                        icon = Icons.Rounded.Lock,
+                                        title = "Private Vault",
+                                        subtitle = vaultSubtitle,
+                                        onClick = onOpenVaultClick,
+                                        testTag = "home_tile_vault"
+                                    )
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                        modifier = Modifier.padding(start = 58.dp)
+                                    )
+                                    val backupSubtitle = when {
+                                        photoBackupSchedule != PhotoBackupSchedule.OFF ->
+                                            "Auto-backup: ${photoBackupSchedule.label}"
+                                        lastBackupTimestampMillis > 0L -> "Apps, WhatsApp & settings • $lastBackupText"
+                                        else -> "Apps, WhatsApp & device settings"
+                                    }
+                                    LibraryListRow(
+                                        icon = Icons.Rounded.Backup,
+                                        title = "Device & App Backup",
+                                        subtitle = backupSubtitle,
+                                        onClick = onOpenAppBackupsClick,
+                                        testTag = "home_tile_app_backups"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Calm Inline Backup Coverage Bar (only when device gallery has items)
+                    if (totalMediaCount > 0) {
+                        item(key = "home_backup_coverage") {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = hairlineBorder,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("home_insights_card")
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(16.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Media backup status",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = "$backedUpMediaCount / $totalMediaCount",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (pendingMediaCount == 0) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { mediaFraction },
+                                        color = if (pendingMediaCount == 0) MintSuccess else MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        strokeCap = StrokeCap.Round,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                pendingMediaCount == 0 -> "All photos and videos are backed up"
+                                                else -> "$pendingMediaCount item(s) not backed up yet"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (pendingMediaCount > 0) {
+                                            TextButton(
+                                                onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("home_insights_backup_pending_cta")
+                                            ) {
+                                                Text("Back up", fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -699,243 +780,51 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HomeQuickTile(
+private fun LibraryListRow(
     icon: ImageVector,
-    label: String,
+    title: String,
+    subtitle: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    testTag: String
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        modifier = modifier
-            .heightIn(min = 78.dp)
-            .clip(RoundedCornerShape(18.dp))
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 66.dp)
             .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag(testTag)
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            Spacer(Modifier.height(6.dp))
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp)
+        )
+        Spacer(Modifier.width(18.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-    }
-}
-
-private data class HomeInsightsSummary(
-    val protectionPercent: Int,
-    val backedUpGalleryCount: Int,
-    val totalGalleryCount: Int,
-    val pendingGalleryCount: Int,
-    val totalFilesCount: Int,
-    val photosBytes: Long,
-    val videosBytes: Long,
-    val docsBytes: Long,
-    val appsBytes: Long,
-    val otherBytes: Long,
-    val breakdownTotalBytes: Long
-)
-
-@Composable
-private fun HomeBackupInsightsCard(
-    insights: HomeInsightsSummary,
-    autoBackupEnabled: Boolean,
-    onBackUpPendingClick: () -> Unit,
-    onOpenStorageClick: () -> Unit
-) {
-    val photoColor = Color(0xFF3B82F6)
-    val videoColor = Color(0xFF8B5CF6)
-    val docsColor = Color(0xFF10B981)
-    val appsColor = Color(0xFFF59E0B)
-    val otherColor = Color(0xFF64748B)
-    val ringColor = when {
-        insights.protectionPercent >= 80 -> MintSuccess
-        insights.protectionPercent >= 40 -> AmberBadge
-        else -> MaterialTheme.colorScheme.primary
-    }
-
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onOpenStorageClick)
-            .testTag("home_insights_card")
-    ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.padding(16.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(58.dp)) {
-                    CircularProgressIndicator(
-                        progress = { (insights.protectionPercent / 100f).coerceIn(0.03f, 1f) },
-                        strokeWidth = 6.dp,
-                        color = ringColor,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Text(
-                        text = "${insights.protectionPercent}%",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = ringColor,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Backup Insights",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Text(
-                        text = if (insights.totalGalleryCount > 0) {
-                            "${insights.backedUpGalleryCount} of ${insights.totalGalleryCount} photos & videos backed up"
-                        } else {
-                            "${insights.totalFilesCount} encrypted cloud file(s) stored"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = if (autoBackupEnabled) "Auto-backup active • AES-256 encrypted" else "Manual backup mode • AES-256 encrypted",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (autoBackupEnabled) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Segmented Storage Breakdown Bar
-            if (insights.totalFilesCount > 0) {
-                val segments = listOf(
-                    photoColor to insights.photosBytes,
-                    videoColor to insights.videosBytes,
-                    docsColor to insights.docsBytes,
-                    appsColor to insights.appsBytes,
-                    otherColor to insights.otherBytes
-                ).filter { it.second > 0L }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(9.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                ) {
-                    segments.forEach { (color, bytes) ->
-                        val weight = (bytes.toFloat() / insights.breakdownTotalBytes.toFloat()).coerceAtLeast(0.04f)
-                        Box(
-                            modifier = Modifier
-                                .weight(weight)
-                                .fillMaxSize()
-                                .background(color)
-                        )
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    InsightLegendDot("Photos", insights.photosBytes, photoColor)
-                    InsightLegendDot("Videos", insights.videosBytes, videoColor)
-                    InsightLegendDot("Docs", insights.docsBytes, docsColor)
-                    InsightLegendDot("Apps", insights.appsBytes, appsColor)
-                }
-            }
-
-            if (insights.pendingGalleryCount > 0) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onBackUpPendingClick)
-                        .testTag("home_insights_backup_pending_cta")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = "${insights.pendingGalleryCount} item(s) waiting for backup",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = "Back up",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun InsightLegendDot(label: String, bytes: Long, color: Color) {
-    Column(horizontalAlignment = Alignment.Start) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(color)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Text(
-            text = Formatters.formatBytes(bytes),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier.size(20.dp)
         )
     }
 }

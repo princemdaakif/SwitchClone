@@ -215,6 +215,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _streamCacheBytes = MutableStateFlow(0L)
     val streamCacheBytes: StateFlow<Long> = _streamCacheBytes.asStateFlow()
 
+    private val _workCacheBytes = MutableStateFlow(0L)
+    val workCacheBytes: StateFlow<Long> = _workCacheBytes.asStateFlow()
+
+    private val _updatesCacheBytes = MutableStateFlow(0L)
+    val updatesCacheBytes: StateFlow<Long> = _updatesCacheBytes.asStateFlow()
+
     private val _optimisticVaultOverrides = MutableStateFlow<Map<String, CloudVaultEntryEntity>>(emptyMap())
     private val _optimisticTrashedIds = MutableStateFlow<Set<String>>(emptySet())
     private val _optimisticFolders = MutableStateFlow<List<CloudFolderEntity>>(emptyList())
@@ -838,17 +844,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _localBackupStorageBytes.value = computeDirBytes(backupDir)
             _thumbnailCacheBytes.value = VaultCacheManager.thumbnailCacheBytes(context)
             _streamCacheBytes.value = VaultCacheManager.streamCacheBytes(context)
+            _workCacheBytes.value = VaultCacheManager.workCacheBytes(context)
+            _updatesCacheBytes.value = VaultCacheManager.updatesCacheBytes(context)
             _offlinePinnedBytes.value = VaultCacheManager.offlinePinnedBytes(context)
             _cacheBytes.value = computeDirBytes(context.cacheDir)
         }
     }
 
     fun clearAppCache() {
+        clearCacheCategory(com.televault.aakif.backup.CacheCategory.ALL)
+    }
+
+    fun clearCacheCategory(category: com.televault.aakif.backup.CacheCategory) {
         viewModelScope.launch(Dispatchers.IO) {
-            VaultCacheManager.clearAllCaches(context)
-            context.cacheDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+            val before = when (category) {
+                com.televault.aakif.backup.CacheCategory.THUMBNAILS -> VaultCacheManager.thumbnailCacheBytes(context)
+                com.televault.aakif.backup.CacheCategory.STREAM_PREVIEWS -> VaultCacheManager.streamCacheBytes(context)
+                com.televault.aakif.backup.CacheCategory.WORK_FILES -> VaultCacheManager.workCacheBytes(context)
+                com.televault.aakif.backup.CacheCategory.UPDATES_TEMP -> VaultCacheManager.updatesCacheBytes(context)
+                com.televault.aakif.backup.CacheCategory.ALL -> computeDirBytes(context.cacheDir)
+            }
+            VaultCacheManager.clearCategory(context, category)
             refreshStorageMetrics()
-            _uiNotice.value = "Local thumbnail & stream caches cleared (cloud data untouched)"
+            _uiNotice.value = if (before > 0L) {
+                "Cleared ${com.televault.aakif.util.Formatters.formatBytes(before)} • ${category.label} (cloud data untouched)"
+            } else {
+                "${category.label} is already empty"
+            }
         }
     }
 

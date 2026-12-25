@@ -1,11 +1,13 @@
 package com.televault.aakif.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -17,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SettingsBackupRestore
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -36,10 +40,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +100,20 @@ fun BackupQueueBottomSheet(
 
     val totalAttentionCount = attentionRestores.size + attentionRuns.size
     val showBanner = cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED
+
+    val speedSamples = remember { mutableStateListOf<Float>() }
+    LaunchedEffect(cloudProgress.isRunning, cloudProgress.isPaused, cloudProgress.speedBytesPerSec, cloudProgress.processedBytes) {
+        if (cloudProgress.isRunning) {
+            val sample = if (cloudProgress.isPaused) 0f else cloudProgress.speedBytesPerSec.coerceAtLeast(0L).toFloat()
+            if (speedSamples.isEmpty() || sample > 0f || cloudProgress.isPaused) {
+                speedSamples.add(sample)
+                if (speedSamples.size > 28) {
+                    speedSamples.removeAt(0)
+                }
+            }
+        }
+    }
+    val showSpeedDashboard = cloudProgress.isRunning || speedSamples.any { it > 0f }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -138,6 +164,14 @@ fun BackupQueueBottomSheet(
                         Text("Retry All", fontWeight = FontWeight.Bold)
                     }
                 }
+            }
+
+            if (showSpeedDashboard) {
+                LiveSpeedDashboardCard(
+                    state = cloudProgress,
+                    samples = speedSamples.toList(),
+                    queuedCount = totalAttentionCount
+                )
             }
 
             if (showBanner) {
@@ -475,3 +509,248 @@ fun BackupQueueBottomSheet(
         }
     }
 }
+
+@Composable
+private fun LiveSpeedDashboardCard(
+    state: CloudBackupProgressState,
+    samples: List<Float>,
+    queuedCount: Int
+) {
+    val accent = when {
+        state.isPaused -> AmberBadge
+        state.stage == CloudTransferStage.FAILED -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val peakBps = samples.maxOrNull()?.toLong() ?: state.speedBytesPerSec
+    val currentSpeedLabel = when {
+        state.isPaused -> "Paused"
+        state.speedBytesPerSec > 0L -> "${Formatters.formatBytes(state.speedBytesPerSec)}/s"
+        state.isRunning -> "Warming up…"
+        else -> "Idle"
+    }
+    val etaLabel = when {
+        state.isPaused -> "Hold"
+        state.isRunning && state.etaSeconds > 0L -> Formatters.formatEta(state.etaSeconds)
+        state.isRunning -> "Calculating…"
+        else -> "Done"
+    }
+    val partsLabel = if (state.totalParts > 0) {
+        "${state.completedParts}/${state.totalParts} parts"
+    } else if (queuedCount > 0) {
+        "$queuedCount queued"
+    } else {
+        "Ready"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("queue_live_speed_dashboard")
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.16f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Speed,
+                            contentDescription = "Live transfer speed",
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = currentSpeedLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (peakBps > 0L) "Peak ${Formatters.formatBytes(peakBps)}/s" else "Real-time MTProto throughput",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = 0.14f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "4× MTProto",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accent
+                        )
+                    }
+                }
+            }
+
+            // Smooth Canvas sparkline showing rolling throughput samples
+            val gridColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    val w = size.width
+                    val h = size.height
+                    // Subtle mid & bottom guide lines
+                    drawLine(
+                        color = gridColor,
+                        start = Offset(0f, h * 0.5f),
+                        end = Offset(w, h * 0.5f),
+                        strokeWidth = 1f
+                    )
+                    drawLine(
+                        color = gridColor,
+                        start = Offset(0f, h),
+                        end = Offset(w, h),
+                        strokeWidth = 1f
+                    )
+
+                    val chartValues = when {
+                        samples.size >= 2 -> samples
+                        samples.size == 1 -> listOf(0f, samples[0])
+                        else -> listOf(0f, 0f)
+                    }
+                    val maxVal = (chartValues.maxOrNull() ?: 0f).coerceAtLeast(1f)
+                    val stepX = if (chartValues.size > 1) w / (chartValues.size - 1) else w
+
+                    val linePath = Path()
+                    val fillPath = Path()
+                    var peakOffset = Offset(0f, h)
+                    var peakValue = -1f
+
+                    chartValues.forEachIndexed { idx, v ->
+                        val x = idx * stepX
+                        val norm = (v / maxVal).coerceIn(0f, 1f)
+                        val y = h - (norm * (h * 0.9f))
+                        if (idx == 0) {
+                            linePath.moveTo(x, y)
+                            fillPath.moveTo(x, h)
+                            fillPath.lineTo(x, y)
+                        } else {
+                            val prevX = (idx - 1) * stepX
+                            val prevNorm = (chartValues[idx - 1] / maxVal).coerceIn(0f, 1f)
+                            val prevY = h - (prevNorm * (h * 0.9f))
+                            val midX = (prevX + x) * 0.5f
+                            linePath.cubicTo(midX, prevY, midX, y, x, y)
+                            fillPath.cubicTo(midX, prevY, midX, y, x, y)
+                        }
+                        if (v >= peakValue && v > 0f) {
+                            peakValue = v
+                            peakOffset = Offset(x, y)
+                        }
+                    }
+                    fillPath.lineTo(w, h)
+                    fillPath.close()
+
+                    drawPath(
+                        path = fillPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.02f))
+                        )
+                    )
+                    drawPath(
+                        path = linePath,
+                        color = accent,
+                        style = Stroke(width = 2.6f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    if (peakValue > 0f) {
+                        drawCircle(color = accent.copy(alpha = 0.25f), radius = 6.dp.toPx(), center = peakOffset)
+                        drawCircle(color = accent, radius = 3.dp.toPx(), center = peakOffset)
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                SpeedStatPill(
+                    label = "ETA",
+                    value = etaLabel,
+                    modifier = Modifier.weight(1f)
+                )
+                SpeedStatPill(
+                    label = "Progress",
+                    value = "${(state.progressFraction * 100f).toInt().coerceIn(0, 100)}%",
+                    modifier = Modifier.weight(1f)
+                )
+                SpeedStatPill(
+                    label = "Parts",
+                    value = partsLabel,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeedStatPill(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+

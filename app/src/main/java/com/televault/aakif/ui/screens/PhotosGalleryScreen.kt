@@ -49,10 +49,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -157,7 +159,8 @@ fun PhotosGalleryScreen(
     onBulkDownload: (List<GalleryMediaEntity>) -> Unit = {},
     onBulkBackup: (List<GalleryMediaEntity>) -> Unit = {},
     onBulkDelete: (List<GalleryMediaEntity>) -> Unit = {},
-    cloudProgress: CloudBackupProgressState = CloudBackupProgressState()
+    cloudProgress: CloudBackupProgressState = CloudBackupProgressState(),
+    onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -272,8 +275,19 @@ fun PhotosGalleryScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp)
+                    .padding(start = if (onBack != null) 4.dp else 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp)
             ) {
+                if (onBack != null) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("photos_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back"
+                        )
+                    }
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Photos",
@@ -1098,6 +1112,60 @@ fun PhotosGalleryScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                val isNightlyPresetActive =
+                    settings.photoBackupSchedule == PhotoBackupSchedule.DAILY &&
+                        settings.photoBackupWifiOnly &&
+                        settings.photoBackupChargingOnly &&
+                        settings.photoBackupBatteryNotLow
+                Surface(
+                    onClick = {
+                        onUpdatePhotoSchedule(PhotoBackupSchedule.DAILY)
+                        onUpdatePhotoWifiOnly(true)
+                        onUpdatePhotoChargingOnly(true)
+                        onUpdatePhotoBatteryNotLow(true)
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isNightlyPresetActive) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("photos_nightly_preset_card")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isNightlyPresetActive) Icons.Rounded.CheckCircle else Icons.Rounded.Bedtime,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Nightly • Wi-Fi + Charging",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Set-and-forget daily backup while plugged in on Wi-Fi",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = if (isNightlyPresetActive) "Active" else "Apply",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
 
                 Text("Schedule", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 Row(

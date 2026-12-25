@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
@@ -214,6 +215,70 @@ fun AutoBackupScheduleScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+                }
+            }
+
+            // One-tap Nightly Wi-Fi + Charging preset
+            item {
+                val isNightlyCloudActive =
+                    selectedMode == BackupScheduleMode.DAILY &&
+                        selectedHour24 == 2 &&
+                        selectedMinute == 0 &&
+                        wifiOnly &&
+                        chargingOnly &&
+                        batteryNotLow &&
+                        syncPhotosSameTime
+                Surface(
+                    onClick = {
+                        selectedMode = BackupScheduleMode.DAILY
+                        selectedHour24 = 2
+                        selectedMinute = 0
+                        wifiOnly = true
+                        chargingOnly = true
+                        batteryNotLow = true
+                        syncPhotosSameTime = true
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isNightlyCloudActive) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 600.dp)
+                        .testTag("schedule_nightly_preset_card")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Nightly • 2:00 AM on Wi-Fi + Charging",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Recommended hands-free preset for photos, videos & files",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = if (isNightlyCloudActive) "Selected" else "Use",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
