@@ -1,5 +1,10 @@
+import { Buffer as TeleBuffer } from "buffer";
 import { TelegramClient, Api, WebSocketTransport, helpers, client as teleprotoClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
+
+if (typeof globalThis.Buffer === "undefined" || typeof globalThis.Buffer.isBuffer !== "function") {
+  globalThis.Buffer = TeleBuffer;
+}
 
 (function () {
   // Built-in Telegram Web MTProto parameters (can be overridden by optional user-supplied apiId/apiHash)
@@ -82,9 +87,14 @@ import { StringSession } from "teleproto/sessions";
   }
 
   function toMtprotoBytes(u8) {
-    return typeof Buffer !== "undefined" && typeof Buffer.from === "function"
-      ? Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength)
-      : u8;
+    if (TeleBuffer.isBuffer(u8)) return u8;
+    if (u8 instanceof Uint8Array) {
+      return TeleBuffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
+    }
+    if (u8 instanceof ArrayBuffer) {
+      return TeleBuffer.from(u8);
+    }
+    return TeleBuffer.from(u8);
   }
 
   async function ensureClient(sessionString, apiIdOverride, apiHashOverride) {
@@ -415,13 +425,13 @@ import { StringSession } from "teleproto/sessions";
           throw new Error("Unable to read local backup part for upload (" + resp.status + ")");
         }
         const arrayBuf = await resp.arrayBuffer();
-        const rawBytes = new Uint8Array(arrayBuf);
-        totalBytes = rawBytes.byteLength;
+        const rawBuf = TeleBuffer.from(arrayBuf);
+        totalBytes = rawBuf.byteLength;
         emitProgress(0);
 
         const CustomFileCtor = teleprotoClient && teleprotoClient.uploads && teleprotoClient.uploads.CustomFile;
         const uploadSource = CustomFileCtor
-          ? new CustomFileCtor(partFileName, totalBytes, "", rawBytes)
+          ? new CustomFileCtor(partFileName, totalBytes, "", rawBuf)
           : new File([arrayBuf], partFileName, { type: "application/octet-stream" });
 
         inputFile = await client.uploadFile({

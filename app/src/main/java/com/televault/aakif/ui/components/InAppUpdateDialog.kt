@@ -10,14 +10,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -29,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,9 +49,9 @@ import com.televault.aakif.util.AppUpdateInfo
 import com.televault.aakif.util.Formatters
 
 /**
- * Automatic in-app update dialog that pops up when a newer version is available,
- * downloads the APK directly inside TeleVault with live progress, and triggers
- * Android's silent in-place [PackageInstaller] update without uninstalling the old app.
+ * Simple, clear in-app update dialog that shows version jump, formatted "What's New" notes,
+ * a direct Download & Update button with live progress, and installs in-place without
+ * uninstalling TeleVault or losing Telegram login / vault data.
  */
 @Composable
 fun InAppUpdatePopupDialog(
@@ -56,6 +62,13 @@ fun InAppUpdatePopupDialog(
 ) {
     val context = LocalContext.current
     val isBusy = installState is ApkInstallState.Downloading || installState is ApkInstallState.Installing
+    val whatsNewLines = remember(update.changelog) {
+        update.changelog
+            .lines()
+            .map { it.trim().removePrefix("- ").removePrefix("* ").removePrefix("• ").trim() }
+            .filter { it.isNotBlank() && !it.startsWith("#") }
+            .take(8)
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -63,47 +76,55 @@ fun InAppUpdatePopupDialog(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SystemUpdate,
                     contentDescription = "App update",
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp)
                 )
             }
         },
         title = {
-            Text(
-                text = if (update.hasUpdate) "Update Available • v${update.latestVersion}"
-                else "TeleVault is Up to Date",
-                fontWeight = FontWeight.Bold
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = if (update.hasUpdate) "Update Available" else "TeleVault is Up to Date",
+                    fontWeight = FontWeight.Bold
+                )
+                if (update.hasUpdate) {
+                    val sizePart = if (update.apkSizeBytes > 0L) " • ${Formatters.formatBytes(update.apkSizeBytes)}" else ""
+                    Text(
+                        text = "v${update.currentVersion} → v${update.latestVersion}$sizePart",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = if (update.hasUpdate) {
-                        val sizePart = if (update.apkSizeBytes > 0L) " • ${Formatters.formatBytes(update.apkSizeBytes)}" else ""
-                        "v${update.currentVersion} → v${update.latestVersion}$sizePart"
-                    } else {
-                        "You are already running the latest version (v${update.currentVersion})."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
-                )
-
-                if (update.hasUpdate) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                if (!update.hasUpdate) {
+                    Text(
+                        text = "You're running the latest version (v${update.currentVersion}).",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                } else {
                     Surface(
-                        color = MintSuccess.copy(alpha = 0.12f),
+                        color = MintSuccess.copy(alpha = 0.13f),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.VerifiedUser,
@@ -112,24 +133,67 @@ fun InAppUpdatePopupDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Updates in-place without uninstalling or losing your data.",
+                                text = "Updates in-place • Keeps your Telegram login & vault data",
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
 
-                    if (update.changelog.isNotBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                    // What's New section
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(12.dp)
                         ) {
-                            Text(
-                                text = update.changelog.take(500),
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NewReleases,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "What's New",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (whatsNewLines.isEmpty()) {
+                                Text(
+                                    text = "Bug fixes, faster uploads, and stability improvements.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                whatsNewLines.forEach { line ->
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "•",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = line,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -139,19 +203,20 @@ fun InAppUpdatePopupDialog(
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = if (installState.totalBytes > 0L) {
-                                    "Downloading update… ${installState.percent}% (${Formatters.formatBytes(installState.downloadedBytes)} / ${Formatters.formatBytes(installState.totalBytes)})"
+                                    "Downloading… ${installState.percent}% (${Formatters.formatBytes(installState.downloadedBytes)} / ${Formatters.formatBytes(installState.totalBytes)})"
                                 } else {
-                                    "Downloading update… ${installState.percent}%"
+                                    "Downloading… ${installState.percent}%"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
                             )
                             LinearProgressIndicator(
                                 progress = { (installState.percent / 100f).coerceIn(0.02f, 1f) },
                                 strokeCap = StrokeCap.Round,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
+                                    .height(7.dp)
                                     .clip(RoundedCornerShape(999.dp))
                             )
                         }
@@ -160,15 +225,16 @@ fun InAppUpdatePopupDialog(
                     ApkInstallState.Installing -> {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Installing update silently in-place…",
+                                text = "Installing update in-place…",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
                             )
                             LinearProgressIndicator(
                                 strokeCap = StrokeCap.Round,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
+                                    .height(7.dp)
                                     .clip(RoundedCornerShape(999.dp))
                             )
                         }
@@ -176,7 +242,7 @@ fun InAppUpdatePopupDialog(
 
                     ApkInstallState.AwaitingConfirmation -> {
                         Text(
-                            text = "Confirm the in-place update prompt from Android to finish.",
+                            text = "Tap 'Update' on Android's popup to finish without uninstalling.",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -189,7 +255,7 @@ fun InAppUpdatePopupDialog(
                         ) {
                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MintSuccess, modifier = Modifier.size(18.dp))
                             Text(
-                                text = "Update installed successfully!",
+                                text = "Update installed! Your login and vault are safe.",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MintSuccess,
                                 fontWeight = FontWeight.SemiBold
@@ -237,20 +303,32 @@ fun InAppUpdatePopupDialog(
                             }
                         }
                     },
-                    modifier = Modifier.testTag("in_app_update_now_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("in_app_update_now_button")
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         when {
-                            isBusy -> "Updating…"
-                            update.isDirectApk -> "Update Now"
+                            isBusy -> "Downloading…"
+                            update.isDirectApk && update.apkSizeBytes > 0L -> "Download (${Formatters.formatBytes(update.apkSizeBytes)})"
+                            update.isDirectApk -> "Download & Update"
                             else -> "Open Release"
-                        }
+                        },
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             } else {
                 TextButton(
                     onClick = onDismiss,
-                    modifier = Modifier.testTag("in_app_update_ok_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("in_app_update_ok_button")
                 ) {
                     Text("OK")
                 }
@@ -260,7 +338,9 @@ fun InAppUpdatePopupDialog(
             {
                 TextButton(
                     onClick = onDismiss,
-                    modifier = Modifier.testTag("in_app_update_later_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("in_app_update_later_button")
                 ) {
                     Text("Later")
                 }

@@ -655,17 +655,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = UpdateChecker.checkForUpdates()
             _isCheckingUpdate.value = false
             res.onSuccess { info ->
-                if (info.hasUpdate) {
+                if (info.hasUpdate && autoAttemptedUpdateVersions.add(info.latestVersion)) {
                     _appUpdateInfo.value = info
-                    if (info.isDirectApk &&
-                        UpdateChecker.canInstallPackages(context) &&
-                        autoAttemptedUpdateVersions.add(info.latestVersion)
-                    ) {
-                        val dl = UpdateChecker.downloadUpdateApk(context, info)
-                        dl.onSuccess { apkFile ->
-                            UpdateChecker.installApkSilentlyInPlace(context, apkFile)
-                        }
-                    }
                 }
             }
         }
