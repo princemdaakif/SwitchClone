@@ -12,9 +12,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -44,15 +50,20 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -102,7 +113,7 @@ private sealed class TimelineSlot {
     data class MediaTile(val entity: GalleryMediaEntity, val indexInFiltered: Int) : TimelineSlot()
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PhotosGalleryScreen(
     settings: AppSettings,
@@ -118,16 +129,24 @@ fun PhotosGalleryScreen(
     onUpdatePhotoChargingOnly: (Boolean) -> Unit,
     onUpdatePhotoBatteryNotLow: (Boolean) -> Unit,
     onUpdatePhotoFolders: (String) -> Unit,
-    onRequestFreeUpSpace: (List<GalleryMediaEntity>) -> Unit
+    onRequestFreeUpSpace: (List<GalleryMediaEntity>) -> Unit,
+    onBulkMoveToLocked: (List<GalleryMediaEntity>) -> Unit = {},
+    onBulkToggleFavorite: (List<GalleryMediaEntity>) -> Unit = {}
 ) {
     var columnCount by remember { mutableIntStateOf(3) }
     var showAutoBackupSheet by remember { mutableStateOf(false) }
     var showFreeSpaceSheet by remember { mutableStateOf(false) }
+    var selectedMediaKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     val gridState = rememberLazyGridState()
 
     val filtered = remember(mediaItems, albumFilter) {
         filterMediaForAlbum(mediaItems, albumFilter)
     }
+    val selectedItems = remember(filtered, selectedMediaKeys) {
+        if (selectedMediaKeys.isEmpty()) emptyList()
+        else filtered.filter { it.mediaKey in selectedMediaKeys }
+    }
+    val inSelectionMode = selectedMediaKeys.isNotEmpty()
 
     val timelineSlots = remember(filtered) {
         buildTimelineSlots(filtered)
@@ -163,67 +182,101 @@ fun PhotosGalleryScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
     ) {
-        // Minimal Google Photos Header Bar (zero bulky toolbars)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
+        // Minimal Google Photos Header Bar (switches cleanly to multi-select header when active)
+        if (inSelectionMode) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                IconButton(
+                    onClick = { selectedMediaKeys = emptySet() },
+                    modifier = Modifier.testTag("photos_clear_selection_button")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Clear selection")
+                }
                 Text(
-                    text = "Photos",
-                    style = MaterialTheme.typography.headlineSmall,
+                    text = "${selectedItems.size} selected",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
+                    modifier = Modifier.weight(1f)
                 )
-                Text(
-                    text = "$backedUpCount backed up" + if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF) " • Auto on" else "",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                IconButton(
+                    onClick = {
+                        selectedMediaKeys = if (selectedMediaKeys.size == filtered.size && filtered.isNotEmpty()) {
+                            emptySet()
+                        } else {
+                            filtered.map { it.mediaKey }.toSet()
+                        }
+                    },
+                    modifier = Modifier.testTag("photos_select_all_button")
+                ) {
+                    Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
+                }
             }
-            IconButton(
-                onClick = { showFreeSpaceSheet = true },
-                modifier = Modifier.testTag("photos_free_space_button")
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.CleaningServices,
-                    contentDescription = "Free up space",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(
-                onClick = { showAutoBackupSheet = true },
-                modifier = Modifier.testTag("photos_auto_backup_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoMode,
-                    contentDescription = "Auto-backup settings",
-                    tint = if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF) {
-                        MaterialTheme.colorScheme.primary
-                    } else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(
-                onClick = { columnCount = if (columnCount >= 5) 2 else columnCount + 1 },
-                modifier = Modifier.testTag("photos_grid_toggle")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.GridView,
-                    contentDescription = "Change grid columns ($columnCount)",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(
-                onClick = onRefreshGallery,
-                modifier = Modifier.testTag("photos_refresh_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh gallery",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Photos",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "$backedUpCount backed up" + if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF) " • Auto on" else "",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = { showFreeSpaceSheet = true },
+                    modifier = Modifier.testTag("photos_free_space_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CleaningServices,
+                        contentDescription = "Free up space",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = { showAutoBackupSheet = true },
+                    modifier = Modifier.testTag("photos_auto_backup_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoMode,
+                        contentDescription = "Auto-backup settings",
+                        tint = if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF) {
+                            MaterialTheme.colorScheme.primary
+                        } else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = { columnCount = if (columnCount >= 5) 2 else columnCount + 1 },
+                    modifier = Modifier.testTag("photos_grid_toggle")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GridView,
+                        contentDescription = "Change grid columns ($columnCount)",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onRefreshGallery,
+                    modifier = Modifier.testTag("photos_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh gallery",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -396,19 +449,44 @@ fun PhotosGalleryScreen(
                                         )
                                     }
                                 }
+                                val isTileSelected = entity.mediaKey in selectedMediaKeys
                                 Box(
                                     modifier = Modifier
                                         .aspectRatio(1f)
                                         .graphicsLayer {
                                             val p = entryProgress.value
-                                            val scale = 0.86f + (0.14f * p)
+                                            val scale = (0.86f + (0.14f * p)) * (if (isTileSelected) 0.92f else 1f)
                                             scaleX = scale
                                             scaleY = scale
                                             alpha = p
                                         }
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(if (isTileSelected) 10.dp else 4.dp))
+                                        .then(
+                                            if (isTileSelected) {
+                                                Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
+                                            } else Modifier
+                                        )
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                                        .clickable { onOpenMedia(entity, activeFiltered) }
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (inSelectionMode) {
+                                                    selectedMediaKeys = if (isTileSelected) {
+                                                        selectedMediaKeys - entity.mediaKey
+                                                    } else {
+                                                        selectedMediaKeys + entity.mediaKey
+                                                    }
+                                                } else {
+                                                    onOpenMedia(entity, activeFiltered)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                selectedMediaKeys = if (isTileSelected) {
+                                                    selectedMediaKeys - entity.mediaKey
+                                                } else {
+                                                    selectedMediaKeys + entity.mediaKey
+                                                }
+                                            }
+                                        )
                                 ) {
                                     if (thumbModel != "") {
                                         AsyncImage(
@@ -423,6 +501,30 @@ fun PhotosGalleryScreen(
                                                 imageVector = Icons.Rounded.CloudQueue,
                                                 contentDescription = "Cloud media",
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
+                                    if (isTileSelected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "Selected",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
                                     }
@@ -524,6 +626,91 @@ fun PhotosGalleryScreen(
                         )
                     }
                 }
+
+            // Floating Multi-Select Bulk Action Bar (Move to Locked Folder & Favorite)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = inSelectionMode,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("photos_bulk_action_bar")
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onBulkMoveToLocked(selectedItems)
+                                    selectedMediaKeys = emptySet()
+                                }
+                                .heightIn(min = 52.dp)
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .testTag("photos_bulk_lock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Move to Locked Folder",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Move to Locked Folder",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onBulkToggleFavorite(selectedItems)
+                                    selectedMediaKeys = emptySet()
+                                }
+                                .heightIn(min = 52.dp)
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .testTag("photos_bulk_favorite_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FavoriteBorder,
+                                contentDescription = "Toggle Favorite",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Favorite",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
             }
         }
     }

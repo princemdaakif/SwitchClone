@@ -18,6 +18,7 @@ import com.televault.aakif.backup.KeystorePassphraseVault
 import com.televault.aakif.backup.TelegramChunkPreset
 import com.televault.aakif.data.model.AppLanguage
 import com.televault.aakif.data.model.CacheLimitPreset
+import com.televault.aakif.data.model.NetworkPerformanceMode
 import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.data.model.ThemeAccentPreset
 import com.televault.aakif.data.model.ThemeMode
@@ -56,6 +57,7 @@ data class AppSettings(
     val telegramBackendUrl: String = "DIRECT_ON_DEVICE",
     val telegramLinked: Boolean = false,
     val telegramSessionToken: String = "",
+    val telegramUserId: String = "",
     val telegramChatLabel: String = "",
     val telegramPhoneMasked: String = "",
     val telegramBotUsername: String = "",
@@ -95,7 +97,10 @@ data class AppSettings(
     val whatsappLastBackupMillis: Long = 0L,
     val whatsappLastBackupBytes: Long = 0L,
     val whatsappLastBackupId: String = "",
-    val appDataTargetsJson: String = "[]"
+    val appDataTargetsJson: String = "[]",
+    val perAppBackupConfigsJson: String = "{}",
+    val networkMode: NetworkPerformanceMode = NetworkPerformanceMode.AUTO,
+    val lowDataMode: Boolean = false
 ) {
     val hasEncryptionPasswordConfigured: Boolean
         get() = backupPasswordVerifierHex.isNotBlank()
@@ -131,6 +136,7 @@ class SettingsRepository(private val context: Context) {
         val TG_LINKED = booleanPreferencesKey("tg_linked")
         val TG_SEALED_SESSION_TOKEN = stringPreferencesKey("tg_sealed_session_token")
         val TG_SESSION_TOKEN_LEGACY = stringPreferencesKey("tg_session_token")
+        val TG_USER_ID = stringPreferencesKey("tg_user_id")
         val TG_CHAT_LABEL = stringPreferencesKey("tg_chat_label")
         val TG_PHONE_MASKED = stringPreferencesKey("tg_phone_masked")
         val TG_BOT_USERNAME = stringPreferencesKey("tg_bot_username")
@@ -171,6 +177,9 @@ class SettingsRepository(private val context: Context) {
         val WA_LAST_BACKUP_BYTES = longPreferencesKey("wa_last_backup_bytes")
         val WA_LAST_BACKUP_ID = stringPreferencesKey("wa_last_backup_id")
         val APP_DATA_TARGETS_JSON = stringPreferencesKey("app_data_targets_json")
+        val PER_APP_BACKUP_CONFIGS_JSON = stringPreferencesKey("per_app_backup_configs_json")
+        val NETWORK_MODE = stringPreferencesKey("network_mode")
+        val LOW_DATA_MODE = booleanPreferencesKey("low_data_mode")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -193,6 +202,9 @@ class SettingsRepository(private val context: Context) {
         val waSchedule = runCatching {
             WhatsAppBackupSchedule.valueOf(prefs[Keys.WA_SCHEDULE] ?: WhatsAppBackupSchedule.MANUAL_ONLY.name)
         }.getOrDefault(WhatsAppBackupSchedule.MANUAL_ONLY)
+        val netMode = runCatching {
+            NetworkPerformanceMode.valueOf(prefs[Keys.NETWORK_MODE] ?: NetworkPerformanceMode.AUTO.name)
+        }.getOrDefault(NetworkPerformanceMode.AUTO)
 
         val sealedToken = prefs[Keys.TG_SEALED_SESSION_TOKEN] ?: prefs[Keys.TG_SESSION_TOKEN_LEGACY] ?: ""
         val unsealedSessionToken = KeystorePassphraseVault.unsealSessionToken(sealedToken)
@@ -225,6 +237,7 @@ class SettingsRepository(private val context: Context) {
             telegramBackendUrl = prefs[Keys.TG_BACKEND_URL]?.takeIf { it.isNotBlank() && !it.contains("10.0.2.2") } ?: "DIRECT_ON_DEVICE",
             telegramLinked = (prefs[Keys.TG_LINKED] ?: false) && unsealedSessionToken.isNotBlank(),
             telegramSessionToken = unsealedSessionToken,
+            telegramUserId = prefs[Keys.TG_USER_ID] ?: "",
             telegramChatLabel = prefs[Keys.TG_CHAT_LABEL] ?: "",
             telegramPhoneMasked = prefs[Keys.TG_PHONE_MASKED] ?: "",
             telegramBotUsername = prefs[Keys.TG_BOT_USERNAME] ?: "",
@@ -251,7 +264,7 @@ class SettingsRepository(private val context: Context) {
             photoBackupFoldersCsv = prefs[Keys.PHOTO_BACKUP_FOLDERS_CSV] ?: "Camera,Screenshots,Pictures,Movies",
             lastPhotoSyncMillis = prefs[Keys.LAST_PHOTO_SYNC_MS] ?: 0L,
             cacheLimitPreset = cacheLimit,
-            parallelDownloadStreams = (prefs[Keys.PARALLEL_DOWNLOAD_STREAMS] ?: 3).coerceIn(2, 4),
+            parallelDownloadStreams = (prefs[Keys.PARALLEL_DOWNLOAD_STREAMS] ?: 3).coerceIn(1, 4),
             smooth120HzEnabled = prefs[Keys.SMOOTH_120HZ] ?: true,
             silentAppRestoreEnabled = prefs[Keys.SILENT_APP_RESTORE] ?: true,
             vaultRecoveryConfigured = prefs[Keys.VAULT_RECOVERY_CONFIGURED] ?: false,
@@ -264,7 +277,10 @@ class SettingsRepository(private val context: Context) {
             whatsappLastBackupMillis = prefs[Keys.WA_LAST_BACKUP_MS] ?: 0L,
             whatsappLastBackupBytes = prefs[Keys.WA_LAST_BACKUP_BYTES] ?: 0L,
             whatsappLastBackupId = prefs[Keys.WA_LAST_BACKUP_ID] ?: "",
-            appDataTargetsJson = prefs[Keys.APP_DATA_TARGETS_JSON] ?: "[]"
+            appDataTargetsJson = prefs[Keys.APP_DATA_TARGETS_JSON] ?: "[]",
+            perAppBackupConfigsJson = prefs[Keys.PER_APP_BACKUP_CONFIGS_JSON] ?: "{}",
+            networkMode = netMode,
+            lowDataMode = prefs[Keys.LOW_DATA_MODE] ?: false
         )
     }
 
@@ -321,7 +337,8 @@ class SettingsRepository(private val context: Context) {
         chatLabel: String,
         botUsername: String,
         phoneMasked: String = "",
-        storagePeer: String = "Saved Messages"
+        storagePeer: String = "Saved Messages",
+        userId: String = ""
     ) {
         val sealedToken = KeystorePassphraseVault.sealSessionToken(sessionToken)
         val modelTag = Build.MODEL.replace(Regex("[^a-zA-Z0-9]"), "_").ifBlank { "Android" }
@@ -330,6 +347,7 @@ class SettingsRepository(private val context: Context) {
             it[Keys.TG_LINKED] = linked
             it[Keys.TG_SEALED_SESSION_TOKEN] = sealedToken
             it.remove(Keys.TG_SESSION_TOKEN_LEGACY)
+            it[Keys.TG_USER_ID] = userId
             it[Keys.TG_CHAT_LABEL] = chatLabel
             it[Keys.TG_PHONE_MASKED] = phoneMasked
             it[Keys.TG_BOT_USERNAME] = botUsername
@@ -345,9 +363,13 @@ class SettingsRepository(private val context: Context) {
             it[Keys.TG_LINKED] = false
             it[Keys.TG_SEALED_SESSION_TOKEN] = ""
             it.remove(Keys.TG_SESSION_TOKEN_LEGACY)
+            it[Keys.TG_USER_ID] = ""
             it[Keys.TG_CHAT_LABEL] = ""
             it[Keys.TG_PHONE_MASKED] = ""
             it[Keys.TG_BOT_USERNAME] = ""
+            it[Keys.VAULT_RECOVERY_CONFIGURED] = false
+            it[Keys.SEALED_SCHEDULE_PASS] = ""
+            it[Keys.SEALED_MASTER_RECOVERY] = ""
         }
     }
 
@@ -414,7 +436,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setParallelDownloadStreams(streams: Int) {
-        context.dataStore.edit { it[Keys.PARALLEL_DOWNLOAD_STREAMS] = streams.coerceIn(2, 4) }
+        context.dataStore.edit { it[Keys.PARALLEL_DOWNLOAD_STREAMS] = streams.coerceIn(1, 4) }
     }
 
     suspend fun setSmooth120HzEnabled(enabled: Boolean) {
@@ -461,6 +483,18 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAppDataTargetsJson(jsonText: String) {
         context.dataStore.edit { it[Keys.APP_DATA_TARGETS_JSON] = jsonText }
+    }
+
+    suspend fun setPerAppBackupConfigsJson(jsonText: String) {
+        context.dataStore.edit { it[Keys.PER_APP_BACKUP_CONFIGS_JSON] = jsonText }
+    }
+
+    suspend fun setNetworkMode(mode: NetworkPerformanceMode) {
+        context.dataStore.edit { it[Keys.NETWORK_MODE] = mode.name }
+    }
+
+    suspend fun setLowDataMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LOW_DATA_MODE] = enabled }
     }
 
     suspend fun saveBackupPasswordVerifier(password: CharArray, sealedSchedulePass: String = "") {

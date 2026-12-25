@@ -87,6 +87,11 @@ enum class WhatsAppBackupSchedule(val label: String, val intervalHours: Long) {
     MANUAL_ONLY("Manual Only", 0L)
 }
 
+enum class NetworkPerformanceMode(val label: String, val subtitle: String) {
+    AUTO("Auto (Smart Speed)", "4–32 MB chunks & adaptive streams"),
+    LOW_SPEED_FRIENDLY("Low-Speed Friendly", "2–4 MB tiny chunks & 1 steady stream")
+}
+
 object MediaSyncState {
     const val LOCAL_ONLY = "LOCAL_ONLY"
     const val UPLOADING = "UPLOADING"

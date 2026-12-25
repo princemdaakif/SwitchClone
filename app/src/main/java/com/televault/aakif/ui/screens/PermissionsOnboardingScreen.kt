@@ -4,6 +4,13 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,21 +26,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PermMedia
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,11 +69,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -85,21 +102,26 @@ import com.televault.aakif.permissions.PermissionGroupId
 import com.televault.aakif.permissions.PermissionItemUi
 import com.televault.aakif.permissions.PermissionManager
 import com.televault.aakif.ui.theme.MintSuccess
+import kotlinx.coroutines.launch
 
 /**
- * Simple, welcoming Google-style 3-step first-launch onboarding:
+ * First-launch onboarding:
+ *   Step 0 (First Launch Only): 4-slide Privacy & Feature Walkthrough
  *   Step 1: Connect Telegram account (Phone -> Verification Code -> 2FA if enabled)
- *   Step 2: Vault Recovery Key (Vault Password OR 12-word recovery phrase)
+ *   Step 2: Vault Recovery Key (Asked ONCE per Telegram account — skipped forever for same account)
  *   Step 3: Quick Permissions Checklist (Media, Notifications, Battery, Optional Shizuku)
  */
 @Composable
 fun PermissionsOnboardingScreen(
     permissions: List<PermissionItemUi>,
+    onboardingCompleted: Boolean = false,
     telegramLinked: Boolean = false,
     recoveryKeyConfigured: Boolean = false,
+    needsVaultPasswordForAccount: Boolean = false,
     authState: TelegramMtprotoAuthUiState = TelegramMtprotoAuthUiState(),
     shizukuStatus: ShizukuEngineStatus = ShizukuEngineStatus(),
     startAtPermissionsStep: Boolean = false,
+    onIntroTourCompleted: () -> Unit = {},
     onSendCode: (phone: String) -> Unit = {},
     onVerifyOtp: (otp: String) -> Unit = {},
     onVerify2fa: (pw2fa: String) -> Unit = {},
@@ -111,19 +133,30 @@ fun PermissionsOnboardingScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var step by remember(startAtPermissionsStep) {
+    var step by remember(startAtPermissionsStep, onboardingCompleted) {
         mutableIntStateOf(
             when {
                 startAtPermissionsStep -> 3
-                telegramLinked && recoveryKeyConfigured -> 3
+                !onboardingCompleted -> 0
+                telegramLinked && recoveryKeyConfigured && !needsVaultPasswordForAccount -> 3
                 telegramLinked -> 2
                 else -> 1
             }
         )
     }
 
-    LaunchedEffect(telegramLinked) {
-        if (telegramLinked && step == 1) step = if (recoveryKeyConfigured) 3 else 2
+    LaunchedEffect(telegramLinked, recoveryKeyConfigured, needsVaultPasswordForAccount, onboardingCompleted) {
+        if (telegramLinked && step == 1) {
+            if (recoveryKeyConfigured && !needsVaultPasswordForAccount) {
+                if (onboardingCompleted) {
+                    onContinueToHome()
+                } else {
+                    step = 3
+                }
+            } else {
+                step = 2
+            }
+        }
     }
 
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -194,36 +227,36 @@ fun PermissionsOnboardingScreen(
                 .widthIn(max = 560.dp)
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
-            // Simple 3-step indicator
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "Step $step of 3",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+            if (step > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Step $step of 3",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "TeleVault",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { step / 3f },
+                    strokeCap = StrokeCap.Round,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
                 )
-                Text(
-                    text = "TeleVault",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Spacer(Modifier.height(20.dp))
             }
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { step / 3f },
-                strokeCap = StrokeCap.Round,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(999.dp))
-            )
-
-            Spacer(Modifier.height(24.dp))
 
             AnimatedContent(
                 targetState = step,
@@ -231,6 +264,16 @@ fun PermissionsOnboardingScreen(
                 modifier = Modifier.weight(1f)
             ) { currentStep ->
                 when (currentStep) {
+                    0 -> {
+                        IntroWalkthroughSlides(
+                            onFinish = {
+                                onIntroTourCompleted()
+                                step = if (telegramLinked) {
+                                    if (recoveryKeyConfigured && !needsVaultPasswordForAccount) 3 else 2
+                                } else 1
+                            }
+                        )
+                    }
                     1 -> {
                         StepOneTelegramLogin(
                             authState = authState,
@@ -245,7 +288,11 @@ fun PermissionsOnboardingScreen(
                         StepTwoVaultRecoveryKey(
                             onSaveKey = { secret, type ->
                                 onSaveRecoveryKey(secret, type)
-                                step = 3
+                                if (onboardingCompleted && startAtPermissionsStep.not() && mediaGranted) {
+                                    onContinueToHome()
+                                } else {
+                                    step = 3
+                                }
                             },
                             onSkipForNow = { step = 3 }
                         )
@@ -294,6 +341,260 @@ fun PermissionsOnboardingScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+private data class IntroSlideData(
+    val title: String,
+    val body: String,
+    val badge: String,
+    val icon: ImageVector,
+    val isPrimaryTrustSlide: Boolean = false
+)
+
+@Composable
+private fun IntroWalkthroughSlides(
+    onFinish: () -> Unit
+) {
+    val slides = remember {
+        listOf(
+            IntroSlideData(
+                title = "100% Safe & Private",
+                body = "All your photos, apps, and files are encrypted and stored strictly inside your own Telegram account (Saved Messages). No third-party servers. Even the developer cannot access your data.",
+                badge = "ZERO-KNOWLEDGE VAULT",
+                icon = Icons.Rounded.VerifiedUser,
+                isPrimaryTrustSlide = true
+            ),
+            IntroSlideData(
+                title = "Unlimited Personal Cloud & Daily Auto-Backup",
+                body = "Google Drive & Photos-style timeline gallery with automatic daily backup to your personal Saved Messages.",
+                badge = "UNLIMITED CLOUD",
+                icon = Icons.Rounded.PhotoLibrary
+            ),
+            IntroSlideData(
+                title = "All Apps, WhatsApp & System Backup",
+                body = "Back up your installed apps, WhatsApp chats and media, and device settings with clean one-tap restore.",
+                badge = "SMART DEVICE BACKUP",
+                icon = Icons.Rounded.Apps
+            ),
+            IntroSlideData(
+                title = "Locked Folder & Ultra-Fast Streaming",
+                body = "Hide private files with PIN or Biometrics and stream large encrypted videos smoothly even on slow internet.",
+                badge = "PRIVATE & INSTANT",
+                icon = Icons.Rounded.Lock
+            )
+        )
+    }
+
+    val pagerState = rememberPagerState(pageCount = { slides.size })
+    val scope = rememberCoroutineScope()
+    val pulseTransition = rememberInfiniteTransition(label = "shieldPulse")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulseScale"
+    )
+    val ringAlpha by pulseTransition.animateFloat(
+        initialValue = 0.14f,
+        targetValue = 0.34f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ringAlpha"
+    )
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "TeleVault",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            TextButton(
+                onClick = onFinish,
+                modifier = Modifier.testTag("intro_skip_button")
+            ) {
+                Text("Skip", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) { page ->
+            val slide = slides[page]
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                if (slide.isPrimaryTrustSlide) {
+                    val primary = MaterialTheme.colorScheme.primary
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(164.dp)
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawCircle(
+                                color = MintSuccess.copy(alpha = ringAlpha),
+                                radius = size.minDimension * 0.48f,
+                                style = Stroke(width = 4.dp.toPx())
+                            )
+                            drawCircle(
+                                color = primary.copy(alpha = 0.10f),
+                                radius = size.minDimension * 0.39f,
+                                center = Offset(size.width / 2f, size.height / 2f)
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = MintSuccess.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .size(104.dp)
+                                .graphicsLayer {
+                                    scaleX = pulseScale
+                                    scaleY = pulseScale
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudDone,
+                                    contentDescription = null,
+                                    tint = primary.copy(alpha = 0.32f),
+                                    modifier = Modifier.size(64.dp)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Shield,
+                                    contentDescription = slide.title,
+                                    tint = MintSuccess,
+                                    modifier = Modifier.size(46.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(112.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = slide.icon,
+                                contentDescription = slide.title,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(52.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(26.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (slide.isPrimaryTrustSlide) {
+                        MintSuccess.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    }
+                ) {
+                    Text(
+                        text = slide.badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (slide.isPrimaryTrustSlide) MintSuccess else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Text(
+                    text = slide.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                Text(
+                    text = slide.body,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        // Page dot indicators
+        Row(
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp)
+        ) {
+            repeat(slides.size) { index ->
+                val active = pagerState.currentPage == index
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .height(8.dp)
+                        .width(if (active) 24.dp else 8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (active) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outlineVariant
+                        )
+                )
+            }
+        }
+
+        val isLastSlide = pagerState.currentPage == slides.lastIndex
+        Button(
+            onClick = {
+                if (isLastSlide) {
+                    onFinish()
+                } else {
+                    scope.launch {
+                        pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                    }
+                }
+            },
+            shape = RoundedCornerShape(999.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .testTag(if (isLastSlide) "intro_get_started_button" else "intro_next_button")
+        ) {
+            Text(
+                text = if (isLastSlide) "Get Started" else "Next",
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

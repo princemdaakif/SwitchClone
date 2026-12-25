@@ -168,6 +168,7 @@ fun FilesManagerScreen(
     onOpenLocalFile: (LocalStorageItem) -> Unit,
     onUploadLocalFile: (LocalStorageItem) -> Unit,
     onDeleteLocalItems: (List<LocalStorageItem>) -> Unit,
+    onMoveLocalItemsToLocked: (List<LocalStorageItem>) -> Unit = {},
     onPinOffline: (CloudVaultEntryEntity) -> Unit = {},
     onMoveToLocked: (CloudVaultEntryEntity) -> Unit = {},
     onMoveToTrash: (List<CloudVaultEntryEntity>) -> Unit = onDeleteCloudEntries,
@@ -1005,6 +1006,17 @@ fun FilesManagerScreen(
                                     selectedLocalPaths = emptySet()
                                 },
                                 modifier = Modifier.testTag("bulk_upload_button")
+                            )
+                        }
+                        if (selectedLocalEntries.any { !it.isDirectory }) {
+                            BulkActionPill(
+                                icon = Icons.Rounded.Lock,
+                                label = "Lock",
+                                onClick = {
+                                    onMoveLocalItemsToLocked(selectedLocalEntries.filter { !it.isDirectory })
+                                    selectedLocalPaths = emptySet()
+                                },
+                                modifier = Modifier.testTag("bulk_lock_local_button")
                             )
                         }
                         BulkActionPill(

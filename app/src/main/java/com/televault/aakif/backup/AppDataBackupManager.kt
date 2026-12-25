@@ -56,6 +56,40 @@ data class InstalledAppCandidate(
     val hasDataFolder: Boolean
 )
 
+@Serializable
+data class PerAppBackupConfig(
+    val packageName: String,
+    val label: String = "",
+    val enabled: Boolean = false,
+    val schedule: WhatsAppBackupSchedule = WhatsAppBackupSchedule.MANUAL_ONLY,
+    val includeVideosMedia: Boolean = true,
+    val wifiOnly: Boolean = true,
+    val includeAppDataWhenShizuku: Boolean = true,
+    val lastBackupMillis: Long = 0L,
+    val lastBackupBytes: Long = 0L,
+    val lastBackupId: String = ""
+)
+
+data class UnifiedAppBackupCandidate(
+    val packageName: String,
+    val appName: String,
+    val versionName: String,
+    val isPopular: Boolean,
+    val isWhatsApp: Boolean,
+    val apkPaths: List<String>,
+    val apkSizeBytes: Long,
+    val mediaFolderPath: String,
+    val hasMediaFolder: Boolean,
+    val mediaBytes: Long,
+    val dataFolderPath: String,
+    val hasDataFolder: Boolean,
+    val dataBytes: Long
+) {
+    fun estimatedTotalBytes(includeMedia: Boolean = true, includeData: Boolean = false): Long {
+        return apkSizeBytes + (if (includeMedia) mediaBytes else 0L) + (if (includeData) dataBytes else 0L)
+    }
+}
+
 /**
  * Real Android WhatsApp (Google Drive style) + Third-Party App Data & Custom Folder Backup Engine.
  * Runs all directory scans, SHA-256 staging, and restore extractions strictly on [Dispatchers.IO].
@@ -74,6 +108,17 @@ object AppDataBackupManager {
 
     fun encodeTargets(targets: List<AppDataBackupTarget>): String {
         return json.encodeToString(targets)
+    }
+
+    fun decodePerAppConfigs(jsonText: String): Map<String, PerAppBackupConfig> {
+        if (jsonText.isBlank()) return emptyMap()
+        return runCatching {
+            json.decodeFromString<Map<String, PerAppBackupConfig>>(jsonText)
+        }.getOrDefault(emptyMap())
+    }
+
+    fun encodePerAppConfigs(configs: Map<String, PerAppBackupConfig>): String {
+        return json.encodeToString(configs)
     }
 
     suspend fun detectWhatsAppInstallations(context: Context): List<WhatsAppInstallationInfo> = withContext(Dispatchers.IO) {
@@ -387,6 +432,299 @@ object AppDataBackupManager {
         for ((subId, subName) in subDirs) {
             if (out.size >= maxFiles) break
             collectDocumentTreeRecursive(context, treeUri, subId, "$prefix/$subName", out, maxFiles)
+        }
+    }
+
+    private val POPULAR_PRIORITY_PACKAGES = listOf(
+        "com.whatsapp",
+        "com.whatsapp.w4b",
+        "org.telegram.messenger",
+        "org.telegram.messenger.web",
+        "com.instagram.android",
+        "com.android.chrome",
+        "com.snapchat.android",
+        "com.spotify.music",
+        "com.google.android.keep",
+        "md.obsidian"
+    )
+
+    private fun fastFolderSizeBytes(dir: File, maxDepth: Int = 3, maxFiles: Int = 250): Long {
+        if (!dir.exists() || !dir.canRead()) return 0L
+        var total = 0L
+        var count = 0
+        runCatching {
+            dir.walkTopDown().maxDepth(maxDepth).forEach { f ->
+                if (count >= maxFiles) return@forEach
+                if (f.isFile) {
+                    total += f.length()
+                    count++
+                }
+            }
+        }
+        return total
+    }
+
+    /**
+     * Scans ALL installed user apps (including WhatsApp, WhatsApp Business, Telegram, Instagram,
+     * Chrome, games, notes) on [Dispatchers.IO] without loading Drawables eagerly so LazyColumn
+     * scrolling stays locked at 120Hz.
+     */
+    suspend fun listUnifiedApps(context: Context): List<UnifiedAppBackupCandidate> = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val ext = Environment.getExternalStorageDirectory()
+        val packages = pm.getInstalledPackages(PackageManager.GET_META_DATA)
+
+        packages.mapNotNull { pkgInfo ->
+            val appInfo = pkgInfo.applicationInfo ?: return@mapNotNull null
+            if (pkgInfo.packageName == context.packageName) return@mapNotNull null
+            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+            if (isSystem) return@mapNotNull null
+
+            val apkList = buildList {
+                appInfo.sourceDir?.takeIf { it.isNotBlank() }?.let { add(it) }
+                appInfo.splitSourceDirs?.forEach { split ->
+                    if (split.isNotBlank()) add(split)
+                }
+            }
+            val apkSize = apkList.sumOf { p -> runCatching { File(p).length() }.getOrDefault(0L) }
+
+            val isWa = pkgInfo.packageName == "com.whatsapp" || pkgInfo.packageName == "com.whatsapp.w4b"
+            val mediaDir = when (pkgInfo.packageName) {
+                "com.whatsapp" -> listOf(
+                    File(ext, "Android/media/com.whatsapp/WhatsApp"),
+                    File(ext, "WhatsApp"),
+                    File(ext, "Android/media/com.whatsapp")
+                ).firstOrNull { it.exists() } ?: File(ext, "Android/media/com.whatsapp/WhatsApp")
+                "com.whatsapp.w4b" -> listOf(
+                    File(ext, "Android/media/com.whatsapp.w4b/WhatsApp Business"),
+                    File(ext, "WhatsApp Business"),
+                    File(ext, "Android/media/com.whatsapp.w4b")
+                ).firstOrNull { it.exists() } ?: File(ext, "Android/media/com.whatsapp.w4b/WhatsApp Business")
+                else -> File(ext, "Android/media/${pkgInfo.packageName}")
+            }
+            val hasMedia = mediaDir.exists() && mediaDir.canRead()
+            val mediaSize = if (hasMedia) fastFolderSizeBytes(mediaDir) else 0L
+
+            val dataDir = File(ext, "Android/data/${pkgInfo.packageName}")
+            val hasData = dataDir.exists()
+            val dataSize = if (hasData && dataDir.canRead()) fastFolderSizeBytes(dataDir, maxDepth = 2, maxFiles = 120) else 0L
+
+            val popRank = POPULAR_PRIORITY_PACKAGES.indexOf(pkgInfo.packageName)
+            UnifiedAppBackupCandidate(
+                packageName = pkgInfo.packageName,
+                appName = appInfo.loadLabel(pm).toString(),
+                versionName = pkgInfo.versionName ?: "1.0",
+                isPopular = popRank >= 0,
+                isWhatsApp = isWa,
+                apkPaths = apkList,
+                apkSizeBytes = apkSize,
+                mediaFolderPath = mediaDir.absolutePath,
+                hasMediaFolder = hasMedia,
+                mediaBytes = mediaSize,
+                dataFolderPath = dataDir.absolutePath,
+                hasDataFolder = hasData,
+                dataBytes = dataSize
+            )
+        }.sortedWith(
+            compareBy<UnifiedAppBackupCandidate> {
+                val idx = POPULAR_PRIORITY_PACKAGES.indexOf(it.packageName)
+                if (idx >= 0) idx else Int.MAX_VALUE
+            }.thenByDescending { it.hasMediaFolder }
+                .thenBy { it.appName.lowercase() }
+        )
+    }
+
+    suspend fun collectUnifiedAppBackupItems(
+        context: Context,
+        candidate: UnifiedAppBackupCandidate,
+        config: PerAppBackupConfig,
+        accessMode: BackupAccessMode
+    ): Result<List<CollectedBackupSourceItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val out = mutableListOf<CollectedBackupSourceItem>()
+
+            // 1. Base APK + Split APKs (Normal Mode)
+            candidate.apkPaths.forEach { apkPath ->
+                val f = File(apkPath)
+                if (f.exists() && f.canRead() && f.length() > 0L) {
+                    val fileName = if (f.name == "base.apk") "${candidate.packageName}.apk" else f.name
+                    out += CollectedBackupSourceItem(
+                        itemKey = "app_apk:${candidate.packageName}:${f.name}",
+                        category = CloudBackupCategory.APPS_APK,
+                        zipEntryPath = "APK/${candidate.packageName}/$fileName",
+                        displayName = fileName,
+                        sizeBytes = f.length(),
+                        lastModifiedMillis = f.lastModified(),
+                        openStream = { runCatching { FileInputStream(f) }.getOrNull() }
+                    )
+                }
+            }
+
+            // 2. App media / WhatsApp folder (Normal Mode)
+            if (candidate.hasMediaFolder && config.includeVideosMedia) {
+                val mediaRoot = File(candidate.mediaFolderPath)
+                if (mediaRoot.exists() && mediaRoot.canRead()) {
+                    val maxMediaFiles = 600
+                    mediaRoot.walkTopDown().maxDepth(4).forEach { f ->
+                        if (out.size >= maxMediaFiles) return@forEach
+                        if (!f.isFile || !f.canRead() || f.length() <= 0L) return@forEach
+                        if (f.name.equals(".nomedia", ignoreCase = true) || f.absolutePath.contains(".Shared")) return@forEach
+                        val rel = f.relativeTo(mediaRoot).path.replace('\\', '/')
+                        out += CollectedBackupSourceItem(
+                            itemKey = "app_media:${candidate.packageName}:$rel",
+                            category = CloudBackupCategory.APPS_DATA,
+                            zipEntryPath = "Media/$rel",
+                            displayName = f.name,
+                            sizeBytes = f.length(),
+                            lastModifiedMillis = f.lastModified(),
+                            openStream = { runCatching { FileInputStream(f) }.getOrNull() }
+                        )
+                    }
+                }
+            } else if (candidate.isWhatsApp) {
+                // Even if videos are excluded, still capture WhatsApp Databases, Backups & Photos/Audio!
+                val waRoot = File(candidate.mediaFolderPath)
+                if (waRoot.exists() && waRoot.canRead()) {
+                    listOf("Databases", "Backups", "Media").forEach { sub ->
+                        val subDir = File(waRoot, sub)
+                        if (subDir.exists() && subDir.canRead()) {
+                            subDir.walkTopDown().maxDepth(4).forEach { f ->
+                                if (!f.isFile || !f.canRead() || f.length() <= 0L) return@forEach
+                                if (f.name.equals(".nomedia", ignoreCase = true)) return@forEach
+                                val isVideo = f.absolutePath.contains("WhatsApp Video") || f.absolutePath.contains("WhatsApp Business Video")
+                                if (!config.includeVideosMedia && isVideo) return@forEach
+                                val rel = f.relativeTo(waRoot).path.replace('\\', '/')
+                                out += CollectedBackupSourceItem(
+                                    itemKey = "app_media:${candidate.packageName}:$rel",
+                                    category = CloudBackupCategory.APPS_DATA,
+                                    zipEntryPath = "Media/$rel",
+                                    displayName = f.name,
+                                    sizeBytes = f.length(),
+                                    lastModifiedMillis = f.lastModified(),
+                                    openStream = { runCatching { FileInputStream(f) }.getOrNull() }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Optional Android/data/<pkg> when Shizuku/Root active
+            if (candidate.hasDataFolder && config.includeAppDataWhenShizuku && accessMode != BackupAccessMode.STANDARD_NON_ROOT) {
+                val ext = Environment.getExternalStorageDirectory()
+                val stageArchive = File(context.cacheDir, "shizuku_stage_${candidate.packageName}.tar.gz")
+                stageArchive.delete()
+                val cmd = "if [ -d '${ext.absolutePath}/Android/data/${candidate.packageName}' ]; then " +
+                    "tar -czf '${stageArchive.absolutePath}' -C '${ext.absolutePath}/Android/data' '${candidate.packageName}' && " +
+                    "chmod 644 '${stageArchive.absolutePath}'; fi"
+                val (ok, _) = BackupEngine.executePrivilegedCommand(cmd, accessMode, timeoutSec = 90L)
+                if (ok && stageArchive.exists() && stageArchive.length() > 0L) {
+                    out += CollectedBackupSourceItem(
+                        itemKey = "app_data:${candidate.packageName}",
+                        category = CloudBackupCategory.APPS_DATA,
+                        zipEntryPath = "AppData/${candidate.packageName}.tar.gz",
+                        displayName = "${candidate.appName} App Data",
+                        sizeBytes = stageArchive.length(),
+                        lastModifiedMillis = stageArchive.lastModified(),
+                        openStream = { runCatching { FileInputStream(stageArchive) }.getOrNull() }
+                    )
+                }
+            }
+
+            out
+        }
+    }
+
+    suspend fun restoreUnifiedAppArchive(
+        context: Context,
+        zipFile: File,
+        candidate: UnifiedAppBackupCandidate,
+        accessMode: BackupAccessMode
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val mediaRoot = File(candidate.mediaFolderPath).apply { mkdirs() }.canonicalFile
+            val apkTempDir = File(context.cacheDir, "restore_apks_${candidate.packageName}").apply {
+                deleteRecursively()
+                mkdirs()
+            }
+            val extractedApks = mutableListOf<File>()
+            var restoredMediaCount = 0
+
+            ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+                var entry = zis.nextEntry
+                val buffer = ByteArray(64 * 1024)
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val raw = entry.name.replace('\\', '/').trimStart('/')
+                        when {
+                            raw.startsWith("APK/") -> {
+                                val apkFile = File(apkTempDir, raw.substringAfterLast('/'))
+                                FileOutputStream(apkFile).buffered().use { fos ->
+                                    while (true) {
+                                        val r = zis.read(buffer)
+                                        if (r <= 0) break
+                                        fos.write(buffer, 0, r)
+                                    }
+                                }
+                                extractedApks += apkFile
+                            }
+                            raw.startsWith("Media/") -> {
+                                val rel = raw.removePrefix("Media/")
+                                val outFile = File(mediaRoot, rel).canonicalFile
+                                if (outFile.path.startsWith(mediaRoot.path + File.separator)) {
+                                    outFile.parentFile?.mkdirs()
+                                    FileOutputStream(outFile).buffered().use { fos ->
+                                        while (true) {
+                                            val r = zis.read(buffer)
+                                            if (r <= 0) break
+                                            fos.write(buffer, 0, r)
+                                        }
+                                    }
+                                    restoredMediaCount++
+                                }
+                            }
+                            raw.startsWith("AppData/") && accessMode != BackupAccessMode.STANDARD_NON_ROOT -> {
+                                val tarGz = File(apkTempDir, "app_data.tar.gz")
+                                FileOutputStream(tarGz).buffered().use { fos ->
+                                    while (true) {
+                                        val r = zis.read(buffer)
+                                        if (r <= 0) break
+                                        fos.write(buffer, 0, r)
+                                    }
+                                }
+                                val ext = Environment.getExternalStorageDirectory()
+                                val cmd = "mkdir -p '${ext.absolutePath}/Android/data' && " +
+                                    "tar -xzf '${tarGz.absolutePath}' -C '${ext.absolutePath}/Android/data'"
+                                BackupEngine.executePrivilegedCommand(cmd, accessMode, timeoutSec = 90L)
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+
+            var apkStatus = ""
+            if (extractedApks.isNotEmpty()) {
+                if (accessMode != BackupAccessMode.STANDARD_NON_ROOT) {
+                    val (ok, msg) = BackupEngine.installApkSetSilently(extractedApks, accessMode)
+                    apkStatus = if (ok) "APK installed silently" else msg
+                } else {
+                    val mainApk = extractedApks.firstOrNull { it.name.endsWith(".apk") }
+                    if (mainApk != null) {
+                        withContext(Dispatchers.Main) {
+                            com.televault.aakif.data.clone.CloneDataHelpers.launchApkInstaller(context, mainApk)
+                        }
+                        apkStatus = "Opened APK installer"
+                    }
+                }
+            }
+
+            listOfNotNull(
+                if (restoredMediaCount > 0) "Restored $restoredMediaCount media/data file(s)" else null,
+                apkStatus.takeIf { it.isNotBlank() }
+            ).joinToString(" • ").ifBlank { "Restored ${candidate.appName}" }
         }
     }
 }

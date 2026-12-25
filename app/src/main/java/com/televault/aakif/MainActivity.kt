@@ -312,6 +312,8 @@ private fun TeleVaultAppRoot(
     val whatsappInstallations by viewModel.whatsappInstallations.collectAsStateWithLifecycle()
     val appDataTargets by viewModel.appDataTargets.collectAsStateWithLifecycle()
     val installedAppCandidates by viewModel.installedAppCandidates.collectAsStateWithLifecycle()
+    val unifiedAppCandidates by viewModel.unifiedAppCandidates.collectAsStateWithLifecycle()
+    val perAppConfigs by viewModel.perAppConfigs.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -350,6 +352,7 @@ private fun TeleVaultAppRoot(
     var inspectedBackup by remember { mutableStateOf<TelegramRemoteBackupSummary?>(null) }
     var pendingRestoreWithChecklist by remember { mutableStateOf<PendingRestoreChecklistRequest?>(null) }
     var pendingFreeUpItems by remember { mutableStateOf<List<GalleryMediaEntity>>(emptyList()) }
+    var pendingDeleteRawUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var globalSearchQuery by remember { mutableStateOf("") }
     var openPermissionsAtStep2 by remember { mutableStateOf(false) }
     var selectedBackupDeviceModel by remember(settings.deviceName) { mutableStateOf(settings.deviceName) }
@@ -377,6 +380,38 @@ private fun TeleVaultAppRoot(
             viewModel.markItemsCloudOnlyAfterDelete(pendingFreeUpItems)
         }
         pendingFreeUpItems = emptyList()
+    }
+
+    val rawUriDeleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && pendingDeleteRawUris.isNotEmpty()) {
+            viewModel.postNotice("Removed ${pendingDeleteRawUris.size} original item(s) from phone gallery")
+        }
+        pendingDeleteRawUris = emptyList()
+    }
+
+    val requestDeleteOriginalGalleryUris: (List<Uri>) -> Unit = { uris ->
+        if (uris.isNotEmpty()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    pendingDeleteRawUris = uris
+                    val pi = MediaStore.createDeleteRequest(context.contentResolver, uris)
+                    rawUriDeleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                }.onFailure {
+                    pendingDeleteRawUris = emptyList()
+                    viewModel.postNotice("Originals kept in gallery (could not request system removal)")
+                }
+            } else {
+                var removed = 0
+                uris.forEach { uri ->
+                    if (runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)) {
+                        removed++
+                    }
+                }
+                if (removed > 0) viewModel.postNotice("Removed $removed original item(s) from gallery")
+            }
+        }
     }
 
     val requestFreeUpDeviceSpace: (List<GalleryMediaEntity>) -> Unit = { items ->
@@ -408,6 +443,8 @@ private fun TeleVaultAppRoot(
     }
 
     val setupCompleted by viewModel.setupCompletedState.collectAsStateWithLifecycle()
+    val onboardingCompleted by viewModel.onboardingCompleted.collectAsStateWithLifecycle()
+    val needsVaultPasswordForAccount by viewModel.needsVaultPasswordForAccount.collectAsStateWithLifecycle()
 
     if (setupCompleted == null) {
         Box(
@@ -697,6 +734,22 @@ private fun TeleVaultAppRoot(
         )
     }
 
+    val currentDestRouteIsPermissions = currentDestination?.hasRoute(RoutePermissions::class) == true
+    if (settings.telegramLinked && needsVaultPasswordForAccount && !currentDestRouteIsPermissions && !showTelegramConnectDialog) {
+        BackupPasswordPromptDialog(
+            title = "Set Vault Password (One-Time)",
+            subtitle = "First time using this Telegram account on this phone. Your Vault Password will be saved securely in Android Keystore so you won't be asked again on this account.",
+            showScheduleStoreOption = false,
+            confirmLabel = "Save & Continue",
+            onConfirm = { secret, _ ->
+                val clean = secret.trim()
+                val type = if (clean.split(Regex("\\s+")).size >= 12) "PHRASE_12" else "PASSWORD"
+                viewModel.saveVaultRecoveryKey(clean, type)
+            },
+            onDismiss = { /* Encourage completing one-time key for new account */ }
+        )
+    }
+
     // Active built-in media & document viewers
     when (val viewer = activeMediaViewer) {
         is ActiveMediaViewer.Video -> {
@@ -950,11 +1003,14 @@ private fun TeleVaultAppRoot(
                 composable<RoutePermissions> {
                     PermissionsOnboardingScreen(
                         permissions = permissions,
+                        onboardingCompleted = onboardingCompleted,
                         telegramLinked = settings.telegramLinked,
                         recoveryKeyConfigured = settings.vaultRecoveryConfigured,
+                        needsVaultPasswordForAccount = needsVaultPasswordForAccount,
                         authState = telegramAuthState,
                         shizukuStatus = shizukuStatus,
                         startAtPermissionsStep = openPermissionsAtStep2,
+                        onIntroTourCompleted = { viewModel.markOnboardingTourCompleted() },
                         onSendCode = { phone ->
                             viewModel.sendTelegramLoginCode(
                                 backendUrl = settings.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
@@ -1066,7 +1122,11 @@ private fun TeleVaultAppRoot(
                         onUpdatePhotoChargingOnly = { viewModel.updatePhotoBackupChargingOnly(it) },
                         onUpdatePhotoBatteryNotLow = { viewModel.updatePhotoBackupBatteryNotLow(it) },
                         onUpdatePhotoFolders = { viewModel.updatePhotoBackupFolders(it) },
-                        onRequestFreeUpSpace = requestFreeUpDeviceSpace
+                        onRequestFreeUpSpace = requestFreeUpDeviceSpace,
+                        onBulkMoveToLocked = { items -> viewModel.moveGalleryItemsToLockedFolder(items) },
+                        onBulkToggleFavorite = { items ->
+                            items.forEach { viewModel.toggleGalleryFavorite(it.mediaKey, it.isFavorite) }
+                        }
                     )
                 }
 
@@ -1108,6 +1168,7 @@ private fun TeleVaultAppRoot(
                             showBackupPasswordDialog = true
                         },
                         onDeleteLocalItems = { items -> viewModel.deleteLocalStorageItems(items) },
+                        onMoveLocalItemsToLocked = { items -> viewModel.moveLocalStorageItemsToLockedFolder(items) },
                         onPinOffline = { entry ->
                             if (entry.isAvailableOffline) {
                                 viewModel.unpinCloudFileOffline(entry)
@@ -1158,30 +1219,29 @@ private fun TeleVaultAppRoot(
                         onConnectTelegramClick = { showTelegramConnectDialog = true },
                         onTogglePauseCloud = { viewModel.togglePauseCloudTransfer() },
                         onCancelCloud = { viewModel.cancelCloudTransfer() },
-                        whatsappInstallations = whatsappInstallations,
-                        whatsappSchedule = settings.whatsappSchedule,
-                        whatsappIncludeVideos = settings.whatsappIncludeVideos,
-                        whatsappWifiOnly = settings.whatsappWifiOnly,
-                        whatsappLastBackupMillis = settings.whatsappLastBackupMillis,
-                        whatsappLastBackupBytes = settings.whatsappLastBackupBytes,
+                        unifiedApps = unifiedAppCandidates,
+                        perAppConfigs = perAppConfigs,
                         appDataTargets = appDataTargets,
-                        installedAppCandidates = installedAppCandidates,
                         onRefreshAppDataBackups = { viewModel.refreshAppDataBackups() },
-                        onUpdateWhatsAppSchedule = { viewModel.updateWhatsAppSchedule(it) },
-                        onUpdateWhatsAppIncludeVideos = { viewModel.updateWhatsAppIncludeVideos(it) },
-                        onUpdateWhatsAppWifiOnly = { viewModel.updateWhatsAppWifiOnly(it) },
-                        onBackupWhatsAppNow = { info ->
-                            runWithPassword("Back Up ${info.displayName}") { pw ->
-                                viewModel.backupWhatsAppNow(info, pw)
+                        onToggleUnifiedAppEnabled = { viewModel.toggleUnifiedAppEnabled(it) },
+                        onSetAllUnifiedAppsEnabled = { viewModel.setAllUnifiedAppsEnabled(it) },
+                        onUpdatePerAppConfig = { app, sched, vids, wifi, data ->
+                            viewModel.updatePerAppConfig(app, sched, vids, wifi, data)
+                        },
+                        onBackupSelectedAppsNow = {
+                            runWithPassword("Back Up Selected Apps") { pw ->
+                                viewModel.backupSelectedUnifiedAppsNow(pw)
                             }
                         },
-                        onRestoreWhatsAppToPhone = { info ->
-                            runWithPassword("Restore ${info.displayName}") { pw ->
-                                viewModel.restoreWhatsAppToPhone(info, pw)
+                        onBackupSingleUnifiedApp = { app ->
+                            runWithPassword("Back Up ${app.appName}") { pw ->
+                                viewModel.backupSingleUnifiedApp(app, pw)
                             }
                         },
-                        onAddThirdPartyAppTarget = { app, useData ->
-                            viewModel.addThirdPartyAppTarget(app, useData)
+                        onRestoreSingleUnifiedApp = { app ->
+                            runWithPassword("Restore ${app.appName}") { pw ->
+                                viewModel.restoreSingleUnifiedApp(app, pw)
+                            }
                         },
                         onAddCustomFolderTarget = { uri ->
                             viewModel.addCustomFolderBackupTarget(uri)
@@ -1254,6 +1314,8 @@ private fun TeleVaultAppRoot(
                         onUpdatePhotoBackupWifiOnly = { viewModel.updatePhotoBackupWifiOnly(it) },
                         onUpdateSmooth120Hz = { viewModel.updateSmooth120HzEnabled(it) },
                         onUpdateSilentAppRestore = { viewModel.updateSilentAppRestoreEnabled(it) },
+                        onUpdateNetworkMode = { viewModel.updateNetworkMode(it) },
+                        onUpdateLowDataMode = { viewModel.updateLowDataMode(it) },
                         onCheckForUpdates = { viewModel.checkForAppUpdates() },
                         isCheckingUpdate = isCheckingUpdate,
                         appUpdateInfo = appUpdateInfo,
@@ -1270,11 +1332,16 @@ private fun TeleVaultAppRoot(
                         biometricPreferred = settings.appLockBiometricPreferred,
                         lockedFiles = lockedCloudEntries,
                         lockedPhotos = lockedGalleryItems,
+                        unlockedCloudFiles = cloudVaultEntries,
                         onVerifyPin = { pin -> viewModel.verifyAndUnlockWithPin(pin) },
                         onOpenFile = { entry ->
-                            val pw = viewModel.getSessionDecryptPassword()
-                            if (pw.isNotBlank()) viewModel.openCloudVaultEntryWithPassword(entry, pw)
-                            else pendingVaultPasswordAction = entry to false
+                            if (entry.verificationStatus == "LOCAL_LOCKED") {
+                                viewModel.openCloudVaultEntryWithPassword(entry, viewModel.getSessionDecryptPassword())
+                            } else {
+                                val pw = viewModel.getSessionDecryptPassword()
+                                if (pw.isNotBlank()) viewModel.openCloudVaultEntryWithPassword(entry, pw)
+                                else pendingVaultPasswordAction = entry to false
+                            }
                         },
                         onOpenPhoto = { media ->
                             viewModel.openGalleryMediaItem(media, lockedGalleryItems) { entry ->
@@ -1283,6 +1350,10 @@ private fun TeleVaultAppRoot(
                         },
                         onUnlockFile = { entry -> viewModel.toggleCloudLocked(entry) },
                         onUnlockPhoto = { media -> viewModel.toggleGalleryLocked(media) },
+                        onImportPhotos = { uris -> viewModel.importPhotosToLockedFolder(uris) },
+                        onImportDocuments = { uris -> viewModel.importDocumentsToLockedFolder(uris) },
+                        onLockCloudEntries = { entries -> viewModel.bulkMoveCloudToLocked(entries) },
+                        onRequestDeleteOriginalUris = requestDeleteOriginalGalleryUris,
                         onBack = { navController.popBackStack() }
                     )
                 }

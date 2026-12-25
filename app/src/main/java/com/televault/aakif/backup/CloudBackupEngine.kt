@@ -15,8 +15,10 @@ import com.televault.aakif.data.local.CloudBackupPartEntity
 import com.televault.aakif.data.local.CloudBackupRunEntity
 import com.televault.aakif.data.local.IncrementalFileIndexEntity
 import com.televault.aakif.data.local.SettingsRepository
+import com.televault.aakif.data.model.NetworkPerformanceMode
 import com.televault.aakif.util.Formatters
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -136,10 +138,17 @@ class CloudBackupEngine(
                     error("Wi-Fi Only mode is enabled. Connect to Wi-Fi or turn off Wi-Fi Only.")
                 }
 
-                // Query server capabilities so chunk size strictly respects active Telegram API limits
+                // Query server capabilities and adapt chunk size to active Wi-Fi / cellular / low-data conditions
                 val caps = client.fetchCapabilities(backendUrl).getOrDefault(TelegramCapabilitiesResponse())
                 val apiCeiling = minOf(caps.uploadLimitBytes, caps.downloadLimitBytes)
-                val safeChunkBytes = BackupCryptoEngine.clampChunkSize(requestedChunkBytes, apiCeiling)
+                val currentSettings = runCatching { SettingsRepository(context).settingsFlow.first() }.getOrNull()
+                val adaptive = NetworkAdaptationEngine.evaluate(
+                    context = context,
+                    mode = currentSettings?.networkMode ?: NetworkPerformanceMode.AUTO,
+                    lowDataMode = currentSettings?.lowDataMode ?: false,
+                    requestedChunkBytes = requestedChunkBytes
+                )
+                val safeChunkBytes = BackupCryptoEngine.clampChunkSize(adaptive.chunkSizeBytes, apiCeiling)
 
                 val backupId = resumeRunId ?: generateBackupId()
                 val workDir = File(context.cacheDir, "cloud_work/$backupId").apply { mkdirs() }
@@ -520,6 +529,7 @@ class CloudBackupEngine(
                         backupMode = backupModeLabel
                     )
                     val partStartOffset = uploadedBytesOverall
+                    val partStartTimeMs = System.currentTimeMillis()
 
                     val uploadResult = client.uploadEncryptedFileWithRetry(
                         backendBaseUrl = backendUrl,
@@ -555,6 +565,10 @@ class CloudBackupEngine(
                         )
                     }.getOrThrow()
 
+                    NetworkAdaptationEngine.recordTransferSample(
+                        bytesTransferred = part.sizeBytes,
+                        durationMs = (System.currentTimeMillis() - partStartTimeMs).coerceAtLeast(1L)
+                    )
                     uploadedBytesOverall += part.sizeBytes
                     val descriptor = CloudPartDescriptor(
                         partIndex = part.partIndex,

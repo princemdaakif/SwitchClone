@@ -2,15 +2,20 @@ package com.televault.aakif.backup
 
 import android.content.Context
 import android.util.Base64
+import com.televault.aakif.data.local.SettingsRepository
+import com.televault.aakif.data.model.NetworkPerformanceMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -199,12 +204,46 @@ object SeekableChunkCrypto {
     }
 }
 
+@Serializable
+data class DownloadCheckpoint(
+    val backupId: String,
+    val completedChunkIndices: Set<Int> = emptySet(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
 /**
- * Downloads split encrypted chunks in parallel (2–4 concurrent streams) with FloodWait backoff,
- * decrypts each chunk to bounded cache, merges sequentially, and verifies whole-file SHA-256.
+ * Downloads split encrypted chunks in parallel (adapted 1–4 concurrent streams) with FloodWait backoff,
+ * resumable chunk checkpoints, decrypts each chunk to bounded cache, merges sequentially, and verifies whole-file SHA-256.
  */
 object ParallelChunkDownloader {
     private const val MERGE_BUFFER_SIZE = 128 * 1024
+    private val checkpointJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private fun checkpointFile(context: Context, backupId: String): File {
+        val safe = backupId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val dir = File(VaultCacheManager.getStreamDir(context), "checkpoints").apply { mkdirs() }
+        return File(dir, "$safe.json")
+    }
+
+    private fun loadCheckpoint(file: File): DownloadCheckpoint? {
+        if (!file.exists() || file.length() == 0L) return null
+        return runCatching { checkpointJson.decodeFromString<DownloadCheckpoint>(file.readText()) }.getOrNull()
+    }
+
+    private fun saveCheckpointAtomic(file: File, checkpoint: DownloadCheckpoint) {
+        runCatching {
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(checkpointJson.encodeToString(checkpoint))
+            if (file.exists()) file.delete()
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
 
     suspend fun downloadDecryptAndMerge(
         context: Context,
@@ -223,7 +262,17 @@ object ParallelChunkDownloader {
         runCatching {
             require(chunks.isNotEmpty()) { "No cloud chunks available for $backupId" }
             val ordered = chunks.sortedBy { it.chunkIndex }
-            val semaphore = Semaphore(parallelStreams.coerceIn(1, 4))
+            val currentSettings = runCatching { SettingsRepository(context).settingsFlow.first() }.getOrNull()
+            val adaptive = NetworkAdaptationEngine.evaluate(
+                context = context,
+                mode = currentSettings?.networkMode ?: NetworkPerformanceMode.AUTO,
+                lowDataMode = currentSettings?.lowDataMode ?: false,
+                configuredStreams = parallelStreams
+            )
+            val effectiveStreams = minOf(parallelStreams, adaptive.parallelStreams).coerceIn(1, 4)
+            val semaphore = Semaphore(effectiveStreams)
+            val cpFile = checkpointFile(context, backupId)
+            val completedSet = (loadCheckpoint(cpFile)?.completedChunkIndices ?: emptySet()).toMutableSet()
             var completed = 0
 
             val decryptedFiles = coroutineScope {
@@ -233,13 +282,15 @@ object ParallelChunkDownloader {
                         if (plainCacheFile.exists() && plainCacheFile.length() == chunk.plainLength) {
                             plainCacheFile.setLastModified(System.currentTimeMillis())
                             synchronized(this@ParallelChunkDownloader) {
+                                completedSet.add(chunk.chunkIndex)
                                 completed++
-                                onProgress(completed, ordered.size, "Cached chunk $completed/${ordered.size}")
+                                onProgress(completed, ordered.size, "Resumed chunk $completed/${ordered.size}")
                             }
                             return@async plainCacheFile
                         }
                         semaphore.withPermit {
                             val encFile = VaultCacheManager.getEncryptedChunkTempFile(context, backupId, chunk.chunkIndex)
+                            val chunkStartMs = System.currentTimeMillis()
                             val dl = FloodWaitHelper.withFloodWaitRetry(
                                 maxAttempts = 4,
                                 onWaiting = { sec ->
@@ -255,9 +306,22 @@ object ParallelChunkDownloader {
                                 )
                             }
                             dl.getOrThrow()
+                            val dlDurationMs = (System.currentTimeMillis() - chunkStartMs).coerceAtLeast(1L)
+                            NetworkAdaptationEngine.recordTransferSample(
+                                bytesTransferred = chunk.encryptedSizeBytes.coerceAtLeast(encFile.length()),
+                                durationMs = dlDurationMs
+                            )
                             SeekableChunkCrypto.decryptSingleChunkToFile(encFile, password, plainCacheFile)
                             runCatching { encFile.delete() }
                             synchronized(this@ParallelChunkDownloader) {
+                                completedSet.add(chunk.chunkIndex)
+                                saveCheckpointAtomic(
+                                    cpFile,
+                                    DownloadCheckpoint(
+                                        backupId = backupId,
+                                        completedChunkIndices = completedSet.toSet()
+                                    )
+                                )
                                 completed++
                                 onProgress(completed, ordered.size, "Downloaded & decrypted $completed/${ordered.size}")
                             }
@@ -289,6 +353,7 @@ object ParallelChunkDownloader {
                 outputFile.delete()
                 error("Merged file SHA-256 verification failed!")
             }
+            runCatching { cpFile.delete() }
             VaultCacheManager.trimCachesToLimit(context, maxCacheBytes)
             outputFile
         }

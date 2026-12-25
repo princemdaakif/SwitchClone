@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.televault.aakif.backup.AppDataBackupManager
@@ -23,12 +25,16 @@ import com.televault.aakif.backup.CloudRestoreManager
 import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.backup.DailyPhotosBackupWorker
 import com.televault.aakif.backup.DirectTelegramMtprotoManager
+import com.televault.aakif.backup.EncryptedVaultPrefs
 import com.televault.aakif.backup.ExtrasBackupSummary
 import com.televault.aakif.backup.InstalledAppCandidate
 import com.televault.aakif.backup.KeystorePassphraseVault
 import com.televault.aakif.backup.MasterIndexRecoveryEngine
 import com.televault.aakif.backup.MediaIndexSyncEngine
+import com.televault.aakif.backup.NetworkAdaptationEngine
 import com.televault.aakif.backup.ParallelChunkDownloader
+import com.televault.aakif.backup.PendingCloudActionQueue
+import com.televault.aakif.backup.PerAppBackupConfig
 import com.televault.aakif.backup.PersonalBackupSummary
 import com.televault.aakif.backup.RestoreReportSummary
 import com.televault.aakif.backup.SavedMessagesLibraryCategory
@@ -44,6 +50,7 @@ import com.televault.aakif.backup.TelegramMtprotoAuthStage
 import com.televault.aakif.backup.TelegramMtprotoAuthUiState
 import com.televault.aakif.backup.TelegramRemoteBackupSummary
 import com.televault.aakif.backup.ThumbnailHelper
+import com.televault.aakif.backup.UnifiedAppBackupCandidate
 import com.televault.aakif.backup.VaultCacheManager
 import com.televault.aakif.backup.WhatsAppInstallationInfo
 import com.televault.aakif.data.clone.CloneDataHelpers
@@ -61,6 +68,7 @@ import com.televault.aakif.data.model.CacheLimitPreset
 import com.televault.aakif.data.model.DriveSortOrder
 import com.televault.aakif.data.model.DriveViewMode
 import com.televault.aakif.data.model.MediaSyncState
+import com.televault.aakif.data.model.NetworkPerformanceMode
 import com.televault.aakif.data.model.PhotoAlbumFilter
 import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.data.model.ThemeAccentPreset
@@ -114,6 +122,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .map<AppSettings, Boolean?> { it.setupCompleted }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private val _onboardingCompleted = MutableStateFlow(EncryptedVaultPrefs.isOnboardingCompleted(context))
+    val onboardingCompleted: StateFlow<Boolean> = _onboardingCompleted.asStateFlow()
+
+    private val _needsVaultPasswordForAccount = MutableStateFlow(false)
+    val needsVaultPasswordForAccount: StateFlow<Boolean> = _needsVaultPasswordForAccount.asStateFlow()
+
     private val _appUnlocked = MutableStateFlow(false)
     val appUnlocked: StateFlow<Boolean> = _appUnlocked.asStateFlow()
 
@@ -159,9 +173,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _installedAppCandidates = MutableStateFlow<List<InstalledAppCandidate>>(emptyList())
     val installedAppCandidates: StateFlow<List<InstalledAppCandidate>> = _installedAppCandidates.asStateFlow()
 
+    private val _unifiedAppCandidates = MutableStateFlow<List<UnifiedAppBackupCandidate>>(emptyList())
+    val unifiedAppCandidates: StateFlow<List<UnifiedAppBackupCandidate>> = _unifiedAppCandidates.asStateFlow()
+
     val appDataTargets: StateFlow<List<AppDataBackupTarget>> = settings
         .map { AppDataBackupManager.decodeTargets(it.appDataTargetsJson) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val perAppConfigs: StateFlow<Map<String, PerAppBackupConfig>> = settings
+        .map { AppDataBackupManager.decodePerAppConfigs(it.perAppBackupConfigsJson) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     private val _isScanningBackups = MutableStateFlow(false)
     val isScanningBackups: StateFlow<Boolean> = _isScanningBackups.asStateFlow()
@@ -364,8 +385,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Fast path: read cached settings & unseal saved vault key without blocking first frame
         viewModelScope.launch(Dispatchers.IO) {
             val s = settingsRepo.settingsFlow.first()
+            // Migrate legacy setupCompleted users so existing users never see the first-launch tour again
+            if (s.setupCompleted && !EncryptedVaultPrefs.isOnboardingCompleted(context)) {
+                EncryptedVaultPrefs.setOnboardingCompleted(context, true)
+                _onboardingCompleted.value = true
+            }
             if (!s.appLockEnabled || !s.hasPinConfigured) {
                 _appUnlocked.value = true
+            }
+            val accountId = resolveEffectiveTelegramUserId(s.telegramUserId, s.telegramPhoneMasked, s.telegramChatLabel)
+            if (accountId.isNotBlank()) {
+                val perAccountChars = EncryptedVaultPrefs.loadVaultKeyForAccount(context, accountId)
+                if (perAccountChars != null && perAccountChars.isNotEmpty()) {
+                    val restored = String(perAccountChars)
+                    perAccountChars.fill('\u0000')
+                    if (restored.isNotBlank()) {
+                        sessionDecryptPassword = restored
+                        _needsVaultPasswordForAccount.value = false
+                        if (!s.vaultRecoveryConfigured) {
+                            val recoveryType = EncryptedVaultPrefs.getRecoveryTypeForAccount(context, accountId)
+                            settingsRepo.saveVaultRecoverySecret(restored, recoveryType)
+                        }
+                    }
+                }
             }
             val sealedSecret = s.sealedSchedulePassphrase.ifBlank { s.sealedMasterRecoverySecret }
             if (sealedSecret.isNotBlank() && sessionDecryptPassword.isBlank()) {
@@ -375,6 +417,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     restoredChars.fill('\u0000')
                     if (restored.isNotBlank()) {
                         sessionDecryptPassword = restored
+                        if (accountId.isNotBlank()) {
+                            val charsCopy = restored.toCharArray()
+                            EncryptedVaultPrefs.saveVaultKeyForAccount(context, accountId, charsCopy, s.vaultRecoveryType)
+                            charsCopy.fill('\u0000')
+                        }
                     }
                 }
             }
@@ -394,6 +441,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun resolveEffectiveTelegramUserId(
+        userId: String,
+        phoneMasked: String,
+        accountLabel: String
+    ): String {
+        val clean = userId.trim()
+        if (clean.isNotBlank()) return clean
+        val seed = phoneMasked.trim().ifBlank { accountLabel.trim() }
+        return if (seed.isNotBlank()) EncryptedVaultPrefs.deriveDeterministicAccountId(seed) else ""
+    }
+
     fun clearUiNotice() { _uiNotice.value = null }
     fun postNotice(message: String) { _uiNotice.value = message }
 
@@ -408,7 +466,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun markSetupCompleted(done: Boolean) {
+        if (done) {
+            EncryptedVaultPrefs.setOnboardingCompleted(context, true)
+            _onboardingCompleted.value = true
+        }
         viewModelScope.launch { settingsRepo.setSetupCompleted(done) }
+    }
+
+    fun markOnboardingTourCompleted() {
+        EncryptedVaultPrefs.setOnboardingCompleted(context, true)
+        _onboardingCompleted.value = true
     }
 
     // -------------------------------------------------------------------------
@@ -428,6 +495,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded() {
         val s = settings.value
+        if (s.telegramLinked && s.telegramSessionToken.isNotBlank() && NetworkAdaptationEngine.isOnline(context)) {
+            viewModelScope.launch(Dispatchers.IO) {
+                PendingCloudActionQueue.flush(
+                    context = context,
+                    telegramClient = telegramClient,
+                    backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+                    sessionToken = s.telegramSessionToken
+                )
+            }
+        }
         if (!s.appLockEnabled || !s.hasPinConfigured) {
             _appUnlocked.value = true
             lastBackgroundedAtMillis = 0L
@@ -658,6 +735,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setParallelDownloadStreams(streams) }
     }
 
+    fun updateNetworkMode(mode: NetworkPerformanceMode) {
+        viewModelScope.launch { settingsRepo.setNetworkMode(mode) }
+    }
+
+    fun updateLowDataMode(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setLowDataMode(enabled) }
+    }
+
     // -------------------------------------------------------------------------
     // Local Backup & Shizuku Engine
     // -------------------------------------------------------------------------
@@ -695,6 +780,272 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _whatsappInstallations.value = AppDataBackupManager.detectWhatsAppInstallations(context)
             _installedAppCandidates.value = AppDataBackupManager.listThirdPartyAppCandidates(context)
+            val unified = AppDataBackupManager.listUnifiedApps(context)
+            _unifiedAppCandidates.value = unified
+
+            // Auto-preselect WhatsApp / WhatsApp Business once if config map is pristine
+            val currentMap = AppDataBackupManager.decodePerAppConfigs(settings.value.perAppBackupConfigsJson)
+            if (currentMap.isEmpty()) {
+                val seeded = unified.filter { it.isWhatsApp }.associate { app ->
+                    app.packageName to PerAppBackupConfig(
+                        packageName = app.packageName,
+                        label = app.appName,
+                        enabled = true,
+                        schedule = settings.value.whatsappSchedule,
+                        includeVideosMedia = settings.value.whatsappIncludeVideos,
+                        wifiOnly = settings.value.whatsappWifiOnly
+                    )
+                }
+                if (seeded.isNotEmpty()) {
+                    settingsRepo.setPerAppBackupConfigsJson(AppDataBackupManager.encodePerAppConfigs(seeded))
+                }
+            }
+        }
+    }
+
+    fun toggleUnifiedAppEnabled(candidate: UnifiedAppBackupCandidate) {
+        viewModelScope.launch {
+            val map = AppDataBackupManager.decodePerAppConfigs(settings.value.perAppBackupConfigsJson).toMutableMap()
+            val cur = map[candidate.packageName] ?: PerAppBackupConfig(
+                packageName = candidate.packageName,
+                label = candidate.appName,
+                enabled = false,
+                includeVideosMedia = !candidate.isWhatsApp || settings.value.whatsappIncludeVideos
+            )
+            map[candidate.packageName] = cur.copy(
+                label = candidate.appName,
+                enabled = !cur.enabled
+            )
+            settingsRepo.setPerAppBackupConfigsJson(AppDataBackupManager.encodePerAppConfigs(map))
+        }
+    }
+
+    fun setAllUnifiedAppsEnabled(enableAll: Boolean) {
+        viewModelScope.launch {
+            val currentMap = AppDataBackupManager.decodePerAppConfigs(settings.value.perAppBackupConfigsJson).toMutableMap()
+            _unifiedAppCandidates.value.forEach { candidate ->
+                val cur = currentMap[candidate.packageName] ?: PerAppBackupConfig(
+                    packageName = candidate.packageName,
+                    label = candidate.appName
+                )
+                currentMap[candidate.packageName] = cur.copy(label = candidate.appName, enabled = enableAll)
+            }
+            settingsRepo.setPerAppBackupConfigsJson(AppDataBackupManager.encodePerAppConfigs(currentMap))
+        }
+    }
+
+    fun updatePerAppConfig(
+        candidate: UnifiedAppBackupCandidate,
+        schedule: WhatsAppBackupSchedule,
+        includeVideosMedia: Boolean,
+        wifiOnly: Boolean,
+        includeAppDataWhenShizuku: Boolean
+    ) {
+        viewModelScope.launch {
+            val map = AppDataBackupManager.decodePerAppConfigs(settings.value.perAppBackupConfigsJson).toMutableMap()
+            val cur = map[candidate.packageName] ?: PerAppBackupConfig(packageName = candidate.packageName, label = candidate.appName)
+            map[candidate.packageName] = cur.copy(
+                label = candidate.appName,
+                schedule = schedule,
+                includeVideosMedia = includeVideosMedia,
+                wifiOnly = wifiOnly,
+                includeAppDataWhenShizuku = includeAppDataWhenShizuku
+            )
+            settingsRepo.setPerAppBackupConfigsJson(AppDataBackupManager.encodePerAppConfigs(map))
+            if (candidate.packageName == "com.whatsapp" || candidate.packageName == "com.whatsapp.w4b") {
+                settingsRepo.setWhatsAppSchedule(schedule)
+                settingsRepo.setWhatsAppIncludeVideos(includeVideosMedia)
+                settingsRepo.setWhatsAppWifiOnly(wifiOnly)
+            }
+        }
+    }
+
+    fun backupSingleUnifiedApp(candidate: UnifiedAppBackupCandidate, password: String) {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) {
+            _uiNotice.value = "Sign in to Telegram Saved Messages first."
+            return
+        }
+        rememberSessionDecryptPassword(password)
+        val pwChars = password.toCharArray()
+        viewModelScope.launch {
+            val cfg = AppDataBackupManager.decodePerAppConfigs(s.perAppBackupConfigsJson)[candidate.packageName]
+                ?: PerAppBackupConfig(packageName = candidate.packageName, label = candidate.appName, enabled = true)
+            val itemsRes = AppDataBackupManager.collectUnifiedAppBackupItems(context, candidate, cfg, backupAccessMode.value)
+            val items = itemsRes.getOrElse { err ->
+                pwChars.fill('\u0000')
+                _uiNotice.value = err.message ?: "Unable to stage ${candidate.appName}"
+                return@launch
+            }
+            if (items.isEmpty()) {
+                pwChars.fill('\u0000')
+                _uiNotice.value = "No readable APK or data files found for ${candidate.appName}"
+                return@launch
+            }
+            val safeName = candidate.appName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+            val archiveName = "App_${safeName}_${dateStamp}.zip"
+            val res = cloudBackupEngine.performCloudBackup(
+                backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+                sessionToken = s.telegramSessionToken,
+                deviceName = s.deviceName,
+                password = pwChars,
+                selectedCategories = setOf(CloudBackupCategory.APPS_DATA, CloudBackupCategory.APPS_APK),
+                incrementalOnly = true,
+                wifiOnly = cfg.wifiOnly,
+                pickedFileUris = emptyList(),
+                accessMode = backupAccessMode.value,
+                requestedChunkBytes = s.telegramChunkPreset.sizeBytes,
+                customCollectedItems = archiveName to items
+            ) { state -> _cloudProgress.value = state }
+            pwChars.fill('\u0000')
+            res.onSuccess { manifest ->
+                val map = AppDataBackupManager.decodePerAppConfigs(settings.value.perAppBackupConfigsJson).toMutableMap()
+                map[candidate.packageName] = cfg.copy(
+                    label = candidate.appName,
+                    enabled = true,
+                    lastBackupMillis = manifest.createdAtMillis,
+                    lastBackupBytes = manifest.plainArchiveSizeBytes,
+                    lastBackupId = manifest.backupId
+                )
+                settingsRepo.setPerAppBackupConfigsJson(AppDataBackupManager.encodePerAppConfigs(map))
+                refreshRemoteBackups()
+                _uiNotice.value = "${candidate.appName} backed up (${manifest.itemCount} file(s))"
+            }.onFailure { err ->
+                _cloudProgress.value = _cloudProgress.value.copy(isRunning = false, stage = CloudTransferStage.FAILED, errorMessage = err.message)
+                _uiNotice.value = err.message ?: "${candidate.appName} backup failed"
+            }
+        }
+    }
+
+    fun backupSelectedUnifiedAppsNow(password: String) {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) {
+            _uiNotice.value = "Sign in to Telegram Saved Messages first."
+            return
+        }
+        val map = AppDataBackupManager.decodePerAppConfigs(s.perAppBackupConfigsJson)
+        val targets = _unifiedAppCandidates.value.filter { map[it.packageName]?.enabled == true }
+        if (targets.isEmpty()) {
+            _uiNotice.value = "Select at least one app in Manage Apps first."
+            return
+        }
+        rememberSessionDecryptPassword(password)
+        viewModelScope.launch {
+            var okCount = 0
+            val updatedMap = map.toMutableMap()
+            val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+            targets.forEach { app ->
+                val cfg = updatedMap[app.packageName] ?: PerAppBackupConfig(packageName = app.packageName, label = app.appName, enabled = true)
+                val items = AppDataBackupManager.collectUnifiedAppBackupItems(context, app, cfg, backupAccessMode.value).getOrDefault(emptyList())
+                if (items.isNotEmpty()) {
+                    val safeName = app.appName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    val pwChars = password.toCharArray()
+                    val res = cloudBackupEngine.performCloudBackup(
+                        backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+                        sessionToken = s.telegramSessionToken,
+                        deviceName = s.deviceName,
+                        password = pwChars,
+                        selectedCategories = setOf(CloudBackupCategory.APPS_DATA, CloudBackupCategory.APPS_APK),
+                        incrementalOnly = true,
+                        wifiOnly = cfg.wifiOnly,
+                        pickedFileUris = emptyList(),
+                        accessMode = backupAccessMode.value,
+                        requestedChunkBytes = s.telegramChunkPreset.sizeBytes,
+                        customCollectedItems = "App_${safeName}_${dateStamp}.zip" to items
+                    ) { state -> _cloudProgress.value = state }
+                    pwChars.fill('\u0000')
+                    res.onSuccess { manifest ->
+                        okCount++
+                        updatedMap[app.packageName] = cfg.copy(
+                            lastBackupMillis = manifest.createdAtMillis,
+                            lastBackupBytes = manifest.plainArchiveSizeBytes,
+                            lastBackupId = manifest.backupId
+                        )
+                    }
+                }
+            }
+            settingsRepo.setPerAppBackupConfigsJson(AppDataBackupManager.encodePerAppConfigs(updatedMap))
+            refreshRemoteBackups()
+            _uiNotice.value = "Backed up $okCount of ${targets.size} app(s)"
+        }
+    }
+
+    fun restoreSingleUnifiedApp(candidate: UnifiedAppBackupCandidate, password: String) {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) {
+            _uiNotice.value = "Sign in to Telegram Saved Messages first."
+            return
+        }
+        rememberSessionDecryptPassword(password)
+        val pwChars = password.toCharArray()
+        viewModelScope.launch {
+            val map = AppDataBackupManager.decodePerAppConfigs(s.perAppBackupConfigsJson)
+            val savedId = map[candidate.packageName]?.lastBackupId.orEmpty()
+            val safePrefix = "App_${candidate.appName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}_"
+            val entry = withContext(Dispatchers.IO) {
+                savedId.takeIf { it.isNotBlank() }?.let { vaultDao.getById(it) }
+                    ?: cloudVaultEntries.value
+                        .filter {
+                            it.originalFileName.startsWith(safePrefix, ignoreCase = true) ||
+                                (candidate.isWhatsApp && it.originalFileName.contains("WhatsApp", ignoreCase = true))
+                        }
+                        .maxByOrNull { it.createdAtMillis }
+            }
+            if (entry == null) {
+                pwChars.fill('\u0000')
+                _uiNotice.value = "No cloud backup found yet for ${candidate.appName}."
+                return@launch
+            }
+            val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
+            if (chunks.isEmpty()) {
+                pwChars.fill('\u0000')
+                _uiNotice.value = "Backup chunks unavailable for ${entry.originalFileName}."
+                return@launch
+            }
+            val tempZip = File(context.cacheDir, "app_restore_${entry.backupId}.zip")
+            _cloudProgress.value = CloudBackupProgressState(
+                isRunning = true,
+                backupId = entry.backupId,
+                originalFileName = entry.originalFileName,
+                stage = CloudTransferStage.DOWNLOADING_PARTS,
+                operationLabel = "Restoring ${candidate.appName}",
+                phaseLabel = "Downloading & decrypting ${chunks.size} part(s)...",
+                totalParts = chunks.size,
+                totalBytes = entry.totalPlainSizeBytes
+            )
+            val dl = ParallelChunkDownloader.downloadDecryptAndMerge(
+                context = context,
+                telegramClient = telegramClient,
+                backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+                sessionToken = s.telegramSessionToken,
+                backupId = entry.backupId,
+                chunks = chunks,
+                password = pwChars,
+                outputFile = tempZip,
+                expectedPlainSha256 = entry.sha256,
+                parallelStreams = s.parallelDownloadStreams,
+                maxCacheBytes = s.cacheLimitPreset.maxBytes
+            ) { done, total, msg ->
+                _cloudProgress.value = _cloudProgress.value.copy(
+                    isRunning = true,
+                    completedParts = done,
+                    totalParts = total,
+                    phaseLabel = msg,
+                    progressFraction = if (total > 0) (done.toFloat() / total) * 0.8f else 0.1f
+                )
+            }
+            pwChars.fill('\u0000')
+            dl.onSuccess { zipFile ->
+                val res = AppDataBackupManager.restoreUnifiedAppArchive(context, zipFile, candidate, backupAccessMode.value)
+                runCatching { zipFile.delete() }
+                _cloudProgress.value = CloudBackupProgressState()
+                _uiNotice.value = res.getOrElse { it.message ?: "Restore failed for ${candidate.appName}" }
+            }.onFailure { err ->
+                runCatching { tempZip.delete() }
+                _cloudProgress.value = _cloudProgress.value.copy(isRunning = false, stage = CloudTransferStage.FAILED, errorMessage = err.message)
+                _uiNotice.value = err.message ?: "Restore failed"
+            }
         }
     }
 
@@ -1240,7 +1591,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = null
                     )
                 } else if (resp.authenticated && resp.sessionToken.isNotBlank()) {
-                    completeTelegramLogin(current.backendUrl, resp.sessionToken, resp.accountLabel, resp.username, resp.phoneMasked, resp.storagePeer)
+                    completeTelegramLogin(current.backendUrl, resp.sessionToken, resp.accountLabel, resp.username, resp.phoneMasked, resp.storagePeer, resp.userId)
                 }
             }.onFailure { err ->
                 _telegramAuthUiState.value = current.copy(
@@ -1268,7 +1619,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pwdChars.fill('\u0000')
             res.onSuccess { resp ->
                 if (resp.authenticated && resp.sessionToken.isNotBlank()) {
-                    completeTelegramLogin(current.backendUrl, resp.sessionToken, resp.accountLabel, resp.username, resp.phoneMasked, resp.storagePeer)
+                    completeTelegramLogin(current.backendUrl, resp.sessionToken, resp.accountLabel, resp.username, resp.phoneMasked, resp.storagePeer, resp.userId)
                 }
             }.onFailure { err ->
                 _telegramAuthUiState.value = current.copy(
@@ -1285,8 +1636,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         accountLabel: String,
         username: String,
         phoneMasked: String,
-        storagePeer: String
+        storagePeer: String,
+        userId: String = ""
     ) {
+        val effectiveUserId = resolveEffectiveTelegramUserId(userId, phoneMasked, accountLabel)
         settingsRepo.saveTelegramConnection(
             backendUrl = backendUrl,
             linked = true,
@@ -1294,8 +1647,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             chatLabel = accountLabel.ifBlank { "Saved Messages ($phoneMasked)" },
             botUsername = username,
             phoneMasked = phoneMasked,
-            storagePeer = storagePeer.ifBlank { "Saved Messages" }
+            storagePeer = storagePeer.ifBlank { "Saved Messages" },
+            userId = effectiveUserId
         )
+
+        // One-Time Password Rule:
+        // If vault_key_<telegramUserId> exists in KeyStore-backed EncryptedVaultPrefs, unlock
+        // automatically and NEVER ask the user for their Vault Password again for the same account.
+        val existingChars = if (effectiveUserId.isNotBlank()) {
+            EncryptedVaultPrefs.loadVaultKeyForAccount(context, effectiveUserId)
+        } else null
+        if (existingChars != null && existingChars.isNotEmpty()) {
+            val restored = String(existingChars)
+            existingChars.fill('\u0000')
+            sessionDecryptPassword = restored
+            val recoveryType = EncryptedVaultPrefs.getRecoveryTypeForAccount(context, effectiveUserId)
+            settingsRepo.saveVaultRecoverySecret(restored, recoveryType)
+            _needsVaultPasswordForAccount.value = false
+            // If onboarding tour was already completed on this device, skip straight to Home
+            if (EncryptedVaultPrefs.isOnboardingCompleted(context)) {
+                settingsRepo.setSetupCompleted(true)
+            }
+        } else {
+            sessionDecryptPassword = ""
+            _needsVaultPasswordForAccount.value = true
+        }
+        if (effectiveUserId.isNotBlank()) {
+            EncryptedVaultPrefs.saveLastTelegramUserId(context, effectiveUserId)
+        }
+
         _telegramAuthUiState.value = TelegramMtprotoAuthUiState(stage = TelegramMtprotoAuthStage.AUTHENTICATED)
         _uiNotice.value = "Connected to Telegram Saved Messages"
         TeleVaultStatusWidget.refreshAll(context, settings.value.lastBackupTimestampMillis, true)
@@ -1317,6 +1697,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             settingsRepo.clearTelegramConnection()
             sessionDecryptPassword = ""
+            _needsVaultPasswordForAccount.value = false
             TeleVaultStreamRegistry.clearAll()
             _remoteBackups.value = emptyList()
             _telegramAuthUiState.value = TelegramMtprotoAuthUiState()
@@ -1398,6 +1779,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val pwChars = password.toCharArray()
         viewModelScope.launch {
+            sessionDecryptPassword = password
+            val accountId = resolveEffectiveTelegramUserId(s.telegramUserId, s.telegramPhoneMasked, s.telegramChatLabel)
+            if (accountId.isNotBlank()) {
+                val keyCopy = password.toCharArray()
+                EncryptedVaultPrefs.saveVaultKeyForAccount(context, accountId, keyCopy, s.vaultRecoveryType)
+                keyCopy.fill('\u0000')
+                _needsVaultPasswordForAccount.value = false
+            }
             if (storeForSchedule) {
                 val sealed = KeystorePassphraseVault.sealForSchedule(password)
                 settingsRepo.saveBackupPasswordVerifier(pwChars, sealed)
@@ -1488,11 +1877,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshRemoteBackups() {
         val s = settings.value
         if (!s.telegramLinked || s.telegramSessionToken.isBlank()) return
+        val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
         viewModelScope.launch {
             _isLoadingDrive.value = true
             try {
+                if (NetworkAdaptationEngine.isOnline(context)) {
+                    PendingCloudActionQueue.flush(
+                        context = context,
+                        telegramClient = telegramClient,
+                        backendUrl = backendUrl,
+                        sessionToken = s.telegramSessionToken
+                    )
+                }
                 telegramClient.fetchRemoteBackups(
-                    backendBaseUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+                    backendBaseUrl = backendUrl,
                     sessionToken = s.telegramSessionToken
                 ).onSuccess { list ->
                     _remoteBackups.value = list
@@ -1585,18 +1983,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (remote.manifestMessageId > 0L) add(remote.manifestMessageId)
                 remote.parts.forEach { if (it.telegramMessageId > 0L) add(it.telegramMessageId) }
             }
-            telegramClient.deleteCloudBackup(
-                backendBaseUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
-                sessionToken = s.telegramSessionToken,
-                backupId = remote.backupId,
-                messageIds = msgIds
-            ).onSuccess {
+            // Optimistic local removal first for instant UI response
+            withContext(Dispatchers.IO) {
+                vaultDao.deleteById(remote.backupId)
                 cloudDao.deleteBackupRun(remote.backupId)
                 cloudDao.deletePartsForBackup(remote.backupId)
+            }
+            _remoteBackups.value = _remoteBackups.value.filterNot { it.backupId == remote.backupId }
+
+            val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
+            val online = NetworkAdaptationEngine.isOnline(context)
+            val remoteOk = if (online && s.telegramLinked && s.telegramSessionToken.isNotBlank()) {
+                telegramClient.deleteCloudBackup(
+                    backendBaseUrl = backendUrl,
+                    sessionToken = s.telegramSessionToken,
+                    backupId = remote.backupId,
+                    messageIds = msgIds
+                ).isSuccess
+            } else {
+                false
+            }
+            if (remoteOk) {
                 _uiNotice.value = "Deleted ${remote.backupId} from Saved Messages"
                 refreshRemoteBackups()
-            }.onFailure { err ->
-                _uiNotice.value = err.message ?: "Delete failed"
+            } else {
+                PendingCloudActionQueue.enqueueDelete(context, remote.backupId, msgIds)
+                _uiNotice.value = "Deleted locally — will sync with Telegram when online"
             }
         }
     }
@@ -1908,6 +2320,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveVaultRecoveryKey(secret: String, recoveryType: String) {
         sessionDecryptPassword = secret
+        _needsVaultPasswordForAccount.value = false
+        val s = settings.value
+        val accountId = resolveEffectiveTelegramUserId(s.telegramUserId, s.telegramPhoneMasked, s.telegramChatLabel)
+        if (accountId.isNotBlank()) {
+            val chars = secret.toCharArray()
+            EncryptedVaultPrefs.saveVaultKeyForAccount(context, accountId, chars, recoveryType)
+            chars.fill('\u0000')
+        }
         viewModelScope.launch {
             settingsRepo.saveVaultRecoverySecret(secret, recoveryType)
             MasterIndexRecoveryEngine.exportEncryptedIndex(context, db, secret)
@@ -1950,27 +2370,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteCloudVaultEntries(entries: List<CloudVaultEntryEntity>) {
+        if (entries.isEmpty()) return
         val s = settings.value
         viewModelScope.launch {
+            val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
+            val online = NetworkAdaptationEngine.isOnline(context) && s.telegramLinked && s.telegramSessionToken.isNotBlank()
+            var queuedOffline = 0
             entries.forEach { entry ->
                 val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
                 val msgIds = chunks.mapNotNull { it.telegramMessageId.takeIf { id -> id > 0L } }
-                telegramClient.deleteCloudBackup(
-                    backendBaseUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
-                    sessionToken = s.telegramSessionToken,
-                    backupId = entry.backupId,
-                    messageIds = msgIds
-                )
-                if (entry.offlineLocalPath.isNotBlank()) {
-                    runCatching { File(entry.offlineLocalPath).delete() }
+                // Optimistic local removal first so UI updates in 0ms
+                withContext(Dispatchers.IO) {
+                    if (entry.offlineLocalPath.isNotBlank()) {
+                        runCatching { File(entry.offlineLocalPath).delete() }
+                    }
+                    vaultDao.deleteById(entry.backupId)
+                    cloudDao.deleteBackupRun(entry.backupId)
+                    cloudDao.deletePartsForBackup(entry.backupId)
                 }
-                vaultDao.deleteById(entry.backupId)
-                cloudDao.deleteBackupRun(entry.backupId)
-                cloudDao.deletePartsForBackup(entry.backupId)
+                if (msgIds.isNotEmpty() || !entry.backupId.startsWith("LOCKED_")) {
+                    val deletedRemote = if (online) {
+                        telegramClient.deleteCloudBackup(
+                            backendBaseUrl = backendUrl,
+                            sessionToken = s.telegramSessionToken,
+                            backupId = entry.backupId,
+                            messageIds = msgIds
+                        ).isSuccess
+                    } else {
+                        false
+                    }
+                    if (!deletedRemote) {
+                        queuedOffline++
+                        PendingCloudActionQueue.enqueueDelete(context, entry.backupId, msgIds)
+                    }
+                }
             }
             refreshCleanerScan()
-            _uiNotice.value = "Deleted ${entries.size} file(s) from Cloud Vault"
-            refreshRemoteBackups()
+            if (queuedOffline > 0) {
+                _uiNotice.value = "Deleted locally — will sync with Telegram when online"
+            } else {
+                _uiNotice.value = "Deleted ${entries.size} file(s) from Cloud Vault"
+                refreshRemoteBackups()
+            }
         }
     }
 
@@ -2113,16 +2554,289 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun importPhotosToLockedFolder(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val lockedDir = ensureLockedVaultDir()
+            var imported = 0
+            val now = System.currentTimeMillis()
+            uris.forEach { uri ->
+                val result = copyUriToLockedVault(uri, lockedDir, "media")
+                if (result != null) {
+                    val (dest, displayName, mime) = result
+                    val ext = displayName.substringAfterLast('.', "").lowercase()
+                    val isVideo = mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "webm", "avi", "3gp")
+                    val mediaKey = "locked_${UUID.randomUUID()}"
+                    val thumb = ThumbnailHelper.generateThumbnailFromFile(
+                        context = context,
+                        cacheKey = mediaKey,
+                        sourceFile = dest,
+                        isVideo = isVideo,
+                        maxTotalCacheBytes = settings.value.cacheLimitPreset.maxBytes
+                    )
+                    galleryDao.upsert(
+                        GalleryMediaEntity(
+                            mediaKey = mediaKey,
+                            displayName = displayName,
+                            mimeType = if (mime.isNotBlank()) mime else if (isVideo) "video/mp4" else "image/jpeg",
+                            isVideo = isVideo,
+                            localUri = Uri.fromFile(dest).toString(),
+                            localPath = dest.absolutePath,
+                            thumbnailPath = thumb?.absolutePath.orEmpty(),
+                            bucketName = "Locked Folder",
+                            dateTakenMillis = now,
+                            sizeBytes = dest.length(),
+                            durationMs = 0L,
+                            syncState = MediaSyncState.LOCAL_ONLY,
+                            isLocked = true
+                        )
+                    )
+                    imported++
+                }
+            }
+            if (imported > 0) {
+                refreshStorageMetrics()
+                _uiNotice.value = "Added $imported private photo(s)/video(s) to Locked Folder"
+            } else {
+                _uiNotice.value = "Unable to import selected media"
+            }
+        }
+    }
+
+    fun importDocumentsToLockedFolder(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val lockedDir = ensureLockedVaultDir()
+            var imported = 0
+            val now = System.currentTimeMillis()
+            val devModel = settings.value.deviceName
+            uris.forEach { uri ->
+                val result = copyUriToLockedVault(uri, lockedDir, "doc")
+                if (result != null) {
+                    val (dest, displayName, mime) = result
+                    val backupId = "locked_doc_${UUID.randomUUID()}"
+                    vaultDao.upsert(
+                        CloudVaultEntryEntity(
+                            backupId = backupId,
+                            originalFileName = displayName,
+                            virtualFolderPath = "/Locked",
+                            mimeType = mime,
+                            categoryId = "LOCKED_VAULT",
+                            deviceModel = devModel,
+                            totalPlainSizeBytes = dest.length(),
+                            totalEncryptedSizeBytes = dest.length(),
+                            verificationStatus = "LOCAL_LOCKED",
+                            isLocked = true,
+                            isAvailableOffline = true,
+                            offlineLocalPath = dest.absolutePath,
+                            createdAtMillis = now,
+                            dateModifiedMillis = now
+                        )
+                    )
+                    imported++
+                }
+            }
+            if (imported > 0) {
+                refreshStorageMetrics()
+                _uiNotice.value = "Added $imported file(s) to Secure Locked Folder"
+            } else {
+                _uiNotice.value = "Unable to import selected files"
+            }
+        }
+    }
+
+    fun moveGalleryItemsToLockedFolder(items: List<GalleryMediaEntity>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            items.forEach { galleryDao.setLocked(it.mediaKey, true) }
+            _uiNotice.value = "Moved ${items.size} item(s) to Secure Locked Folder"
+        }
+    }
+
+    fun moveLocalStorageItemsToLockedFolder(items: List<LocalStorageItem>) {
+        val fileItems = items.filter { !it.isDirectory }
+        if (fileItems.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val lockedDir = ensureLockedVaultDir()
+            var lockedCount = 0
+            val now = System.currentTimeMillis()
+            val devModel = settings.value.deviceName
+            fileItems.forEach { item ->
+                val safeBase = item.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "file" }
+                val dest = File(lockedDir, "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}_$safeBase")
+                val copied = runCatching {
+                    val srcFile = File(item.path)
+                    if (srcFile.exists() && srcFile.canRead()) {
+                        srcFile.inputStream().use { input ->
+                            dest.outputStream().use { out -> input.copyTo(out) }
+                        }
+                        true
+                    } else if (item.contentUri.isNotBlank()) {
+                        context.contentResolver.openInputStream(Uri.parse(item.contentUri))?.use { input ->
+                            dest.outputStream().use { out -> input.copyTo(out) }
+                        } != null
+                    } else false
+                }.getOrDefault(false)
+                if (copied && dest.exists()) {
+                    val ext = item.name.substringAfterLast('.', "").lowercase()
+                    val mime = item.mimeType.ifBlank {
+                        MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+                    }
+                    if (mime.startsWith("image/") || mime.startsWith("video/")) {
+                        val isVideo = mime.startsWith("video/")
+                        val mediaKey = "locked_${UUID.randomUUID()}"
+                        val thumb = ThumbnailHelper.generateThumbnailFromFile(
+                            context = context,
+                            cacheKey = mediaKey,
+                            sourceFile = dest,
+                            isVideo = isVideo,
+                            maxTotalCacheBytes = settings.value.cacheLimitPreset.maxBytes
+                        )
+                        galleryDao.upsert(
+                            GalleryMediaEntity(
+                                mediaKey = mediaKey,
+                                displayName = item.name,
+                                mimeType = mime,
+                                isVideo = isVideo,
+                                localUri = Uri.fromFile(dest).toString(),
+                                localPath = dest.absolutePath,
+                                thumbnailPath = thumb?.absolutePath.orEmpty(),
+                                bucketName = "Locked Folder",
+                                dateTakenMillis = item.lastModifiedMillis.takeIf { it > 0L } ?: now,
+                                sizeBytes = dest.length(),
+                                durationMs = 0L,
+                                syncState = MediaSyncState.LOCAL_ONLY,
+                                isLocked = true
+                            )
+                        )
+                    } else {
+                        vaultDao.upsert(
+                            CloudVaultEntryEntity(
+                                backupId = "locked_doc_${UUID.randomUUID()}",
+                                originalFileName = item.name,
+                                virtualFolderPath = "/Locked",
+                                mimeType = mime,
+                                categoryId = "LOCKED_VAULT",
+                                deviceModel = devModel,
+                                totalPlainSizeBytes = dest.length(),
+                                totalEncryptedSizeBytes = dest.length(),
+                                verificationStatus = "LOCAL_LOCKED",
+                                isLocked = true,
+                                isAvailableOffline = true,
+                                offlineLocalPath = dest.absolutePath,
+                                createdAtMillis = now,
+                                dateModifiedMillis = now
+                            )
+                        )
+                    }
+                    lockedCount++
+                }
+            }
+            if (lockedCount > 0) {
+                refreshStorageMetrics()
+                _uiNotice.value = "Moved $lockedCount file(s) to Secure Locked Folder"
+            } else {
+                _uiNotice.value = "Unable to lock selected file(s)"
+            }
+        }
+    }
+
+    private fun ensureLockedVaultDir(): File {
+        val dir = File(context.filesDir, "locked_vault").apply { mkdirs() }
+        val nomedia = File(dir, ".nomedia")
+        if (!nomedia.exists()) runCatching { nomedia.createNewFile() }
+        return dir
+    }
+
+    private fun copyUriToLockedVault(uri: Uri, lockedDir: File, fallbackPrefix: String): Triple<File, String, String>? {
+        return runCatching {
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val displayName = resolveUriDisplayName(uri) ?: run {
+                val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime).orEmpty()
+                if (ext.isNotBlank()) "${fallbackPrefix}_${System.currentTimeMillis()}.$ext"
+                else "${fallbackPrefix}_${System.currentTimeMillis()}"
+            }
+            val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val dest = File(lockedDir, "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}_$safeName")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { out -> input.copyTo(out) }
+            } ?: return null
+            if (!dest.exists() || dest.length() <= 0L) return null
+            val resolvedMime = mime.ifBlank {
+                val ext = displayName.substringAfterLast('.', "").lowercase()
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+            }
+            Triple(dest, displayName, resolvedMime)
+        }.getOrNull()
+    }
+
+    private fun resolveUriDisplayName(uri: Uri): String? {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
+
     fun openCloudVaultEntryWithPassword(entry: CloudVaultEntryEntity, password: String) {
         rememberSessionDecryptPassword(password)
         val s = settings.value
         val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
+        val localLockedFile = entry.offlineLocalPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+        val mime = entry.mimeType
+        val ext = entry.originalFileName.substringAfterLast('.', "").lowercase()
+
+        if (chunks.isEmpty() && localLockedFile != null) {
+            val localUri = Uri.fromFile(localLockedFile)
+            when {
+                mime.startsWith("video/") -> {
+                    _activeMediaViewer.value = ActiveMediaViewer.Video(entry.originalFileName, localUri, isTeleVaultStream = false)
+                }
+                mime.startsWith("audio/") -> {
+                    _audioPlayerState.value = AudioPlayerState(entry.originalFileName, "Locked Folder", localUri, isTeleVaultStream = false)
+                }
+                mime.startsWith("image/") -> {
+                    _activeMediaViewer.value = ActiveMediaViewer.PhotoGallery(
+                        items = listOf(
+                            PhotoViewerItem(
+                                key = entry.backupId,
+                                title = entry.originalFileName,
+                                localUri = localUri.toString(),
+                                thumbnailPath = "",
+                                cloudBackupId = entry.backupId,
+                                sizeBytes = localLockedFile.length(),
+                                dateTakenMillis = entry.createdAtMillis,
+                                isFavorite = entry.isFavorite,
+                                isCloudOnly = false
+                            )
+                        ),
+                        initialIndex = 0
+                    )
+                }
+                ext == "pdf" -> _activeMediaViewer.value = ActiveMediaViewer.Pdf(entry.originalFileName, localLockedFile)
+                ext == "apk" -> installApk(localLockedFile.absolutePath)
+                ArchiveInspectorHelper.isSupportedArchive(entry.originalFileName) -> {
+                    _activeMediaViewer.value = ActiveMediaViewer.Archive(entry.originalFileName, localLockedFile)
+                }
+                mime.startsWith("text/") || ext in setOf("json", "xml", "log", "md", "csv", "kt", "java", "py", "js", "ts", "yml", "yaml") -> {
+                    _activeMediaViewer.value = ActiveMediaViewer.TextCode(entry.originalFileName, localLockedFile)
+                }
+                else -> _uiNotice.value = "Locked locally: ${entry.originalFileName} (${com.televault.aakif.util.Formatters.formatBytes(localLockedFile.length())})"
+            }
+            return
+        }
+
         if (chunks.isEmpty()) {
             _uiNotice.value = "No cloud chunks found for ${entry.originalFileName}"
             return
         }
-        val mime = entry.mimeType
-        val ext = entry.originalFileName.substringAfterLast('.', "").lowercase()
         val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
 
         when {

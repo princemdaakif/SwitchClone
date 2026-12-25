@@ -1,8 +1,15 @@
 package com.televault.aakif.ui.screens
 
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -27,9 +34,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Contacts
@@ -40,6 +47,7 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -53,41 +61,117 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.televault.aakif.backup.AppDataBackupTarget
 import com.televault.aakif.backup.BackupAccessMode
 import com.televault.aakif.backup.CloudBackupCategory
 import com.televault.aakif.backup.CloudBackupProgressState
-import com.televault.aakif.backup.InstalledAppCandidate
+import com.televault.aakif.backup.PerAppBackupConfig
 import com.televault.aakif.backup.ShizukuEngineStatus
-import com.televault.aakif.backup.WhatsAppInstallationInfo
+import com.televault.aakif.backup.UnifiedAppBackupCandidate
 import com.televault.aakif.data.model.WhatsAppBackupSchedule
 import com.televault.aakif.ui.components.CloudLiveProgressBanner
 import com.televault.aakif.ui.components.GoogleSearchAvatarTopBar
 import com.televault.aakif.ui.theme.AmberBadge
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private object AppIconBitmapCache {
+    private val cache = LruCache<String, ImageBitmap>(120)
+
+    fun get(pkg: String): ImageBitmap? = cache.get(pkg)
+    fun put(pkg: String, bmp: ImageBitmap) {
+        cache.put(pkg, bmp)
+    }
+
+    fun drawableToBitmap(drawable: Drawable, sizePx: Int = 96): Bitmap {
+        if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            return Bitmap.createScaledBitmap(drawable.bitmap, sizePx, sizePx, true)
+        }
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        return bmp
+    }
+}
+
+@Composable
+private fun CachedAppIcon(
+    packageName: String,
+    contentDescription: String,
+    size: Dp = 40.dp
+) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = AppIconBitmapCache.get(packageName),
+        key1 = packageName
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    val drawable = context.packageManager.getApplicationIcon(packageName)
+                    val img = AppIconBitmapCache.drawableToBitmap(drawable).asImageBitmap()
+                    AppIconBitmapCache.put(packageName, img)
+                    img
+                }.getOrNull()
+            }
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+    ) {
+        val loaded = bitmap
+        if (loaded != null) {
+            Image(
+                bitmap = loaded,
+                contentDescription = contentDescription,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Apps,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(size * 0.55f)
+            )
+        }
+    }
+}
 
 /**
- * Clean Backup tab featuring:
- * - Device Backup overview + 4 quick toggles
- * - App Data Backup section:
- *   - Google Drive-style WhatsApp & WhatsApp Business Backup & Restore card
- *   - Third-Party Apps & Custom Folders with "+ Add App or Folder" + Normal/Shizuku badges
+ * Clean, uncluttered Backup Hub:
+ *   1. Compact Device Snapshot Card
+ *   2. Unified Apps & WhatsApp Backup Card (Manage Apps + Back Up Now)
+ *   3. Custom Folders (when added)
+ *   4. Clean 4-item Backup Category Toggles
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,22 +196,16 @@ fun DeviceBackupSimpleScreen(
     onConnectTelegramClick: () -> Unit,
     onTogglePauseCloud: () -> Unit,
     onCancelCloud: () -> Unit,
-    // WhatsApp & 3P App Data Backup
-    whatsappInstallations: List<WhatsAppInstallationInfo> = emptyList(),
-    whatsappSchedule: WhatsAppBackupSchedule = WhatsAppBackupSchedule.MANUAL_ONLY,
-    whatsappIncludeVideos: Boolean = false,
-    whatsappWifiOnly: Boolean = true,
-    whatsappLastBackupMillis: Long = 0L,
-    whatsappLastBackupBytes: Long = 0L,
+    unifiedApps: List<UnifiedAppBackupCandidate> = emptyList(),
+    perAppConfigs: Map<String, PerAppBackupConfig> = emptyMap(),
     appDataTargets: List<AppDataBackupTarget> = emptyList(),
-    installedAppCandidates: List<InstalledAppCandidate> = emptyList(),
     onRefreshAppDataBackups: () -> Unit = {},
-    onUpdateWhatsAppSchedule: (WhatsAppBackupSchedule) -> Unit = {},
-    onUpdateWhatsAppIncludeVideos: (Boolean) -> Unit = {},
-    onUpdateWhatsAppWifiOnly: (Boolean) -> Unit = {},
-    onBackupWhatsAppNow: (WhatsAppInstallationInfo) -> Unit = {},
-    onRestoreWhatsAppToPhone: (WhatsAppInstallationInfo) -> Unit = {},
-    onAddThirdPartyAppTarget: (InstalledAppCandidate, Boolean) -> Unit = { _, _ -> },
+    onToggleUnifiedAppEnabled: (UnifiedAppBackupCandidate) -> Unit = {},
+    onSetAllUnifiedAppsEnabled: (Boolean) -> Unit = {},
+    onUpdatePerAppConfig: (UnifiedAppBackupCandidate, WhatsAppBackupSchedule, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onBackupSelectedAppsNow: () -> Unit = {},
+    onBackupSingleUnifiedApp: (UnifiedAppBackupCandidate) -> Unit = {},
+    onRestoreSingleUnifiedApp: (UnifiedAppBackupCandidate) -> Unit = {},
     onAddCustomFolderTarget: (Uri) -> Unit = {},
     onBackupAppDataTarget: (AppDataBackupTarget) -> Unit = {},
     onRemoveAppDataTarget: (String) -> Unit = {}
@@ -136,23 +214,19 @@ fun DeviceBackupSimpleScreen(
         onRefreshAppDataBackups()
     }
 
-    var showAddAppOrFolderSheet by remember { mutableStateOf(false) }
+    var showManageAppsSheet by remember { mutableStateOf(false) }
     var appPickerSearch by remember { mutableStateOf("") }
-    var selectedWaIndex by remember { mutableStateOf(0) }
+    var configuringApp by remember { mutableStateOf<UnifiedAppBackupCandidate?>(null) }
 
     val customFolderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
             onAddCustomFolderTarget(uri)
-            showAddAppOrFolderSheet = false
         }
     }
 
-    val mediaCats = listOf(
-        CloudBackupCategory.PHOTOS,
-        CloudBackupCategory.VIDEOS
-    )
+    val mediaCats = listOf(CloudBackupCategory.PHOTOS, CloudBackupCategory.VIDEOS)
     val appCats = listOf(CloudBackupCategory.APPS_LIST, CloudBackupCategory.APPS_APK)
     val systemCats = listOf(
         CloudBackupCategory.SYSTEM_SETTINGS,
@@ -174,10 +248,18 @@ fun DeviceBackupSimpleScreen(
     val commEnabled = commCats.any { it in selectedCategories }
     val fullRestoreReady = shizukuStatus.activeMode != BackupAccessMode.STANDARD_NON_ROOT
 
-    val installedWaList = remember(whatsappInstallations) {
-        whatsappInstallations.filter { it.isInstalled }.ifEmpty { whatsappInstallations.take(1) }
+    val selectedAppsList = remember(unifiedApps, perAppConfigs) {
+        unifiedApps.filter { perAppConfigs[it.packageName]?.enabled == true }
     }
-    val activeWa = installedWaList.getOrNull(selectedWaIndex.coerceIn(0, (installedWaList.size - 1).coerceAtLeast(0)))
+    val selectedEstimatedBytes = remember(selectedAppsList, perAppConfigs, fullRestoreReady) {
+        selectedAppsList.sumOf { app ->
+            val cfg = perAppConfigs[app.packageName]
+            app.estimatedTotalBytes(
+                includeMedia = cfg?.includeVideosMedia ?: true,
+                includeData = fullRestoreReady && (cfg?.includeAppDataWhenShizuku ?: true)
+            )
+        }
+    }
 
     Box(
         contentAlignment = Alignment.TopCenter,
@@ -202,7 +284,7 @@ fun DeviceBackupSimpleScreen(
             )
 
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -232,7 +314,7 @@ fun DeviceBackupSimpleScreen(
                     }
                 }
 
-                // Single Clean Device Card (Google One Style)
+                // 1. Compact Device Snapshot Card
                 item(key = "backup_hero") {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
@@ -247,7 +329,7 @@ fun DeviceBackupSimpleScreen(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .size(46.dp)
                                         .clip(CircleShape)
                                         .background(
                                             if (lastBackupTimestampMillis > 0L) MintSuccess.copy(alpha = 0.16f)
@@ -258,10 +340,10 @@ fun DeviceBackupSimpleScreen(
                                         imageVector = Icons.Rounded.PhoneAndroid,
                                         contentDescription = null,
                                         tint = if (lastBackupTimestampMillis > 0L) MintSuccess else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
-                                Spacer(Modifier.width(14.dp))
+                                Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = selectedDeviceModel,
@@ -270,27 +352,12 @@ fun DeviceBackupSimpleScreen(
                                     )
                                     Text(
                                         text = if (lastBackupTimestampMillis > 0L) {
-                                            "All backed up • ${Formatters.formatTimestamp(lastBackupTimestampMillis)}"
+                                            "Last backed up • ${Formatters.formatTimestamp(lastBackupTimestampMillis)}"
                                         } else {
-                                            "Encrypted & Private"
+                                            "Encrypted & Private in Saved Messages"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (fullRestoreReady) {
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = MintSuccess.copy(alpha = 0.14f)
-                                ) {
-                                    Text(
-                                        text = "Full restore ready",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MintSuccess,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                     )
                                 }
                             }
@@ -338,214 +405,127 @@ fun DeviceBackupSimpleScreen(
                     }
                 }
 
-                // -------------------------------------------------------------
-                // App Data Backup Section (WhatsApp Drive-style + 3P Apps/Folders)
-                // -------------------------------------------------------------
-                item(key = "app_data_backup_header") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                // 2. Unified Apps & WhatsApp Backup Card (clean & compact!)
+                item(key = "unified_apps_backup_card") {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .testTag("unified_apps_backup_card")
                     ) {
-                        Text(
-                            text = "App Data Backup",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedButton(
-                            onClick = { showAddAppOrFolderSheet = true },
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("add_app_or_folder_button")
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(18.dp)
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add App or Folder", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-
-                // Google Drive-style WhatsApp & WhatsApp Business Backup Card
-                if (activeWa != null) {
-                    item(key = "whatsapp_backup_card") {
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 2.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("whatsapp_backup_card")
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.padding(16.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(CircleShape)
-                                            .background(MintSuccess.copy(alpha = 0.16f))
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Chat,
-                                            contentDescription = activeWa.displayName,
-                                            tint = MintSuccess,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${activeWa.displayName} Backup",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        val estSize = activeWa.estimatedBackupBytes(whatsappIncludeVideos)
-                                        Text(
-                                            text = buildString {
-                                                if (whatsappLastBackupMillis > 0L) {
-                                                    append("Last: ${Formatters.formatTimestamp(whatsappLastBackupMillis)}")
-                                                    if (whatsappLastBackupBytes > 0L) {
-                                                        append(" • ${Formatters.formatBytes(whatsappLastBackupBytes)}")
-                                                    }
-                                                } else if (activeWa.hasReadableData) {
-                                                    append("${activeWa.fileCount} files • Est. ${Formatters.formatBytes(estSize)}")
-                                                } else {
-                                                    append("Chat databases, backups & media")
-                                                }
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Apps,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
-
-                                // Switch between WhatsApp & WhatsApp Business if both detected
-                                if (installedWaList.size > 1) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        installedWaList.forEachIndexed { idx, wa ->
-                                            FilterChip(
-                                                selected = selectedWaIndex == idx,
-                                                onClick = { selectedWaIndex = idx },
-                                                label = { Text(wa.displayName, maxLines = 1) }
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // Schedule selector: Daily / Weekly / Manual Only
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Back up to TeleVault",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = "Apps & WhatsApp Backup",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    val countText = if (selectedAppsList.isEmpty()) {
+                                        "${unifiedApps.size} installed apps ready"
+                                    } else {
+                                        "${selectedAppsList.size} selected • ~${Formatters.formatBytes(selectedEstimatedBytes)}"
+                                    }
+                                    Text(
+                                        text = countText,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
-                                    ) {
-                                        WhatsAppBackupSchedule.entries.forEach { sched ->
-                                            FilterChip(
-                                                selected = whatsappSchedule == sched,
-                                                onClick = { onUpdateWhatsAppSchedule(sched) },
-                                                label = { Text(sched.label, maxLines = 1) }
-                                            )
+                                }
+                            }
+
+                            if (selectedAppsList.isNotEmpty()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                ) {
+                                    selectedAppsList.take(8).forEach { app ->
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable { configuringApp = app }
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(start = 6.dp, end = 10.dp, top = 5.dp, bottom = 5.dp)
+                                            ) {
+                                                CachedAppIcon(packageName = app.packageName, contentDescription = app.appName, size = 24.dp)
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = app.appName,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.widthIn(max = 110.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
+                            }
 
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showManageAppsSheet = true },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("manage_apps_button")
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Include Videos", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                                        Text(
-                                            text = if (activeWa.videoBytes > 0L) "Adds ${Formatters.formatBytes(activeWa.videoBytes)} from WhatsApp Video"
-                                            else "Back up sent & received videos",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Switch(
-                                        checked = whatsappIncludeVideos,
-                                        onCheckedChange = onUpdateWhatsAppIncludeVideos,
-                                        modifier = Modifier.testTag("whatsapp_include_videos_switch")
-                                    )
+                                    Text("Manage Apps", fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
+                                Button(
+                                    onClick = {
+                                        if (!telegramLinked) onConnectTelegramClick()
+                                        else if (selectedAppsList.isEmpty()) showManageAppsSheet = true
+                                        else onBackupSelectedAppsNow()
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("backup_selected_apps_button")
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Back up over Wi-Fi Only", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                                        Text(
-                                            text = "Pause automatically on cellular data",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Switch(
-                                        checked = whatsappWifiOnly,
-                                        onCheckedChange = onUpdateWhatsAppWifiOnly,
-                                        modifier = Modifier.testTag("whatsapp_wifi_only_switch")
-                                    )
-                                }
-
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Button(
-                                        onClick = {
-                                            if (telegramLinked) onBackupWhatsAppNow(activeWa)
-                                            else onConnectTelegramClick()
-                                        },
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("whatsapp_backup_now_button")
-                                    ) {
-                                        Text("Back Up Now", fontWeight = FontWeight.Bold, maxLines = 1)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (telegramLinked) onRestoreWhatsAppToPhone(activeWa)
-                                            else onConnectTelegramClick()
-                                        },
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("whatsapp_restore_button")
-                                    ) {
-                                        Text("Restore to Phone", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    }
+                                    Text("Back Up Now", fontWeight = FontWeight.Bold, maxLines = 1)
                                 }
                             }
                         }
                     }
                 }
 
-                // Third-Party Apps & Custom Folders added by user
-                if (appDataTargets.isNotEmpty()) {
-                    items(appDataTargets, key = { "appdata_${it.id}" }) { target ->
-                        val blockedByShizuku = target.requiresShizuku && !fullRestoreReady
+                // Custom Folders added by user (shown cleanly only when present)
+                val customFolderTargets = appDataTargets.filter { it.treeUri.isNotBlank() || it.packageName.isBlank() }
+                if (customFolderTargets.isNotEmpty()) {
+                    items(customFolderTargets, key = { "folder_${it.id}" }) { target ->
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surface,
@@ -554,91 +534,34 @@ fun DeviceBackupSimpleScreen(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
-                                ) {
-                                    Icon(
-                                        imageVector = if (target.treeUri.isNotBlank()) Icons.Rounded.Folder else Icons.Rounded.Apps,
-                                        contentDescription = target.label,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
+                                Icon(Icons.Rounded.Folder, contentDescription = target.label, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(
-                                            text = target.label,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (blockedByShizuku) {
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = AmberBadge.copy(alpha = 0.16f)
-                                            ) {
-                                                Text(
-                                                    text = "Requires Shizuku",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = AmberBadge,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                    }
+                                    Text(target.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        text = buildString {
-                                            if (target.lastBackupMillis > 0L) {
-                                                append("Last: ${Formatters.formatTimestamp(target.lastBackupMillis)}")
-                                                if (target.lastBackupBytes > 0L) append(" • ${Formatters.formatBytes(target.lastBackupBytes)}")
-                                            } else if (target.requiresShizuku) {
-                                                append("Android/data/${target.packageName}")
-                                            } else if (target.packageName.isNotBlank()) {
-                                                append("Normal Mode • Android/media")
-                                            } else {
-                                                append("Custom folder • Normal Mode")
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = if (target.lastBackupMillis > 0L) {
+                                            "Last: ${Formatters.formatTimestamp(target.lastBackupMillis)}"
+                                        } else "Custom folder",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(
-                                    onClick = {
-                                        if (telegramLinked) onBackupAppDataTarget(target)
-                                        else onConnectTelegramClick()
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CloudUpload,
-                                        contentDescription = "Back up ${target.label}",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
+                                IconButton(onClick = {
+                                    if (telegramLinked) onBackupAppDataTarget(target) else onConnectTelegramClick()
+                                }) {
+                                    Icon(Icons.Rounded.CloudUpload, contentDescription = "Back up ${target.label}", tint = MaterialTheme.colorScheme.primary)
                                 }
                                 IconButton(onClick = { onRemoveAppDataTarget(target.id) }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Remove ${target.label}",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove ${target.label}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
                     }
                 }
 
-                // 4 Clean Google One Switches
+                // 3. Clean Category Toggles
                 item(key = "backup_toggles_card") {
                     Text(
                         text = "What to back up",
@@ -693,9 +616,13 @@ fun DeviceBackupSimpleScreen(
         }
     }
 
-    if (showAddAppOrFolderSheet) {
+    // -------------------------------------------------------------------------
+    // Full-Height Searchable All-Apps Selector Sheet (120Hz LazyColumn)
+    // -------------------------------------------------------------------------
+    if (showManageAppsSheet) {
+        val allSelected = unifiedApps.isNotEmpty() && selectedAppsList.size == unifiedApps.size
         ModalBottomSheet(
-            onDismissRequest = { showAddAppOrFolderSheet = false },
+            onDismissRequest = { showManageAppsSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
@@ -705,28 +632,30 @@ fun DeviceBackupSimpleScreen(
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp)
             ) {
-                Text(
-                    text = "Add App or Custom Folder",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { customFolderPicker.launch(null) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(14.dp)
-                    ) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("Pick Custom Phone Folder", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text("Normal Mode • Encrypted & incremental cloud sync", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = "Installed Apps (${unifiedApps.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = { customFolderPicker.launch(null) },
+                            modifier = Modifier.testTag("manage_apps_custom_folder_button")
+                        ) {
+                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Folder")
+                        }
+                        TextButton(
+                            onClick = { onSetAllUnifiedAppsEnabled(!allSelected) },
+                            modifier = Modifier.testTag("manage_apps_select_all_button")
+                        ) {
+                            Text(if (allSelected) "Deselect All" else "Select All", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -734,61 +663,279 @@ fun DeviceBackupSimpleScreen(
                 OutlinedTextField(
                     value = appPickerSearch,
                     onValueChange = { appPickerSearch = it },
-                    placeholder = { Text("Search installed apps...") },
+                    placeholder = { Text("Search WhatsApp, Telegram, games...") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("manage_apps_search_input")
                 )
 
-                val filteredCandidates = remember(installedAppCandidates, appPickerSearch) {
+                val filteredApps = remember(unifiedApps, appPickerSearch) {
                     val q = appPickerSearch.trim().lowercase()
-                    val list = if (q.isEmpty()) installedAppCandidates else {
-                        installedAppCandidates.filter {
-                            it.appName.lowercase().contains(q) || it.packageName.lowercase().contains(q)
-                        }
+                    if (q.isEmpty()) unifiedApps
+                    else unifiedApps.filter {
+                        it.appName.lowercase().contains(q) || it.packageName.lowercase().contains(q)
                     }
-                    list.take(40)
                 }
 
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 340.dp)
+                        .heightIn(max = 420.dp)
                 ) {
-                    items(filteredCandidates, key = { it.packageName }) { app ->
-                        val useData = !app.hasMediaFolder && (app.hasDataFolder || !fullRestoreReady)
-                        val needsShizukuBadge = useData && !fullRestoreReady
+                    items(filteredApps, key = { it.packageName }) { app ->
+                        val cfg = perAppConfigs[app.packageName]
+                        val enabled = cfg?.enabled == true
+                        val estBytes = app.estimatedTotalBytes(
+                            includeMedia = cfg?.includeVideosMedia ?: true,
+                            includeData = fullRestoreReady && (cfg?.includeAppDataWhenShizuku ?: true)
+                        )
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    onAddThirdPartyAppTarget(app, useData)
-                                    showAddAppOrFolderSheet = false
-                                }
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { configuringApp = app }
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
-                                Icon(Icons.Rounded.Apps, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                CachedAppIcon(
+                                    packageName = app.packageName,
+                                    contentDescription = app.appName,
+                                    size = 42.dp
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(app.appName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = app.appName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (app.hasDataFolder && !fullRestoreReady) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = AmberBadge.copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = "Shizuku",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = AmberBadge,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
-                                        text = if (app.hasMediaFolder) "Normal Mode (Android/media)"
-                                        else if (needsShizukuBadge) "Requires Shizuku (Android/data)"
-                                        else "Shizuku Ready (Android/data)",
+                                        text = buildString {
+                                            append(Formatters.formatBytes(estBytes))
+                                            if (cfg != null && cfg.lastBackupMillis > 0L) {
+                                                append(" • Synced")
+                                            } else if (app.isWhatsApp || app.hasMediaFolder) {
+                                                append(" • APK + Media")
+                                            } else {
+                                                append(" • APK")
+                                            }
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (needsShizukuBadge) AmberBadge else MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
                                     )
                                 }
+                                IconButton(
+                                    onClick = { configuringApp = app },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Configure ${app.appName}")
+                                }
+                                Switch(
+                                    checked = enabled,
+                                    onCheckedChange = { onToggleUnifiedAppEnabled(app) },
+                                    modifier = Modifier.testTag("app_toggle_${app.packageName}")
+                                )
                             }
                         }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        showManageAppsSheet = false
+                        if (!telegramLinked) onConnectTelegramClick()
+                        else onBackupSelectedAppsNow()
+                    },
+                    enabled = selectedAppsList.isNotEmpty(),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("sheet_backup_selected_apps_button")
+                ) {
+                    Text(
+                        text = if (selectedAppsList.isEmpty()) "Select apps to back up"
+                        else "Back Up ${selectedAppsList.size} Selected App(s)",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Google Drive Style Per-App Options Sheet (WhatsApp & Every App)
+    // -------------------------------------------------------------------------
+    val appTarget = configuringApp
+    if (appTarget != null) {
+        val currentCfg = perAppConfigs[appTarget.packageName] ?: PerAppBackupConfig(
+            packageName = appTarget.packageName,
+            label = appTarget.appName
+        )
+        var schedule by remember(appTarget.packageName) { mutableStateOf(currentCfg.schedule) }
+        var includeVideos by remember(appTarget.packageName) { mutableStateOf(currentCfg.includeVideosMedia) }
+        var wifiOnly by remember(appTarget.packageName) { mutableStateOf(currentCfg.wifiOnly) }
+        var includeDataShizuku by remember(appTarget.packageName) { mutableStateOf(currentCfg.includeAppDataWhenShizuku) }
+
+        ModalBottomSheet(
+            onDismissRequest = { configuringApp = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CachedAppIcon(packageName = appTarget.packageName, contentDescription = appTarget.appName, size = 46.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(appTarget.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (currentCfg.lastBackupMillis > 0L) {
+                                "Last backed up ${Formatters.formatTimestamp(currentCfg.lastBackupMillis)}"
+                            } else {
+                                "APK: ${Formatters.formatBytes(appTarget.apkSizeBytes)}" +
+                                    if (appTarget.mediaBytes > 0L) " • Media: ${Formatters.formatBytes(appTarget.mediaBytes)}" else ""
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Text("Backup Schedule", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                ) {
+                    WhatsAppBackupSchedule.entries.forEach { opt ->
+                        FilterChip(
+                            selected = schedule == opt,
+                            onClick = {
+                                schedule = opt
+                                onUpdatePerAppConfig(appTarget, opt, includeVideos, wifiOnly, includeDataShizuku)
+                            },
+                            label = { Text(opt.label, maxLines = 1) }
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Include Videos / Media", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                        Text("Back up chats/files plus media folders", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = includeVideos,
+                        onCheckedChange = {
+                            includeVideos = it
+                            onUpdatePerAppConfig(appTarget, schedule, it, wifiOnly, includeDataShizuku)
+                        }
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Wi-Fi Only", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                        Text("Pause on metered cellular connections", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = wifiOnly,
+                        onCheckedChange = {
+                            wifiOnly = it
+                            onUpdatePerAppConfig(appTarget, schedule, includeVideos, it, includeDataShizuku)
+                        }
+                    )
+                }
+
+                if (appTarget.hasDataFolder) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Include Android/data", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                                if (!fullRestoreReady) {
+                                    Surface(shape = RoundedCornerShape(999.dp), color = AmberBadge.copy(alpha = 0.14f)) {
+                                        Text(
+                                            text = "Shizuku",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AmberBadge,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = if (fullRestoreReady) "Backs up private app data & restores silently" else "Optional: active when Shizuku is running",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = includeDataShizuku,
+                            onCheckedChange = {
+                                includeDataShizuku = it
+                                onUpdatePerAppConfig(appTarget, schedule, includeVideos, wifiOnly, it)
+                            }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val target = appTarget
+                            configuringApp = null
+                            if (telegramLinked) onBackupSingleUnifiedApp(target) else onConnectTelegramClick()
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Text("Back Up Now", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val target = appTarget
+                            configuringApp = null
+                            if (telegramLinked) onRestoreSingleUnifiedApp(target) else onConnectTelegramClick()
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Text("Restore to Phone", fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
             }

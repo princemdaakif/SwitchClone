@@ -188,10 +188,12 @@ internal object TeleVaultChunkPrefetchCoordinator {
         val prevChunk = lastActiveChunk.put(session.backupId, activeChunkIndex)
         val seekingBackward = prevChunk != null && activeChunkIndex < prevChunk
 
+        val aheadCount = NetworkAdaptationEngine.currentPrefetchAheadChunks(context)
         val windowIndices = computeSlidingPrefetchWindow(
             currentChunkIndex = activeChunkIndex,
             totalChunks = session.chunks.size,
-            seekingBackward = seekingBackward
+            seekingBackward = seekingBackward,
+            aheadCount = aheadCount
         )
         val keepKeys = HashSet<String>(windowIndices.size + 1).apply {
             add(chunkKey(session.backupId, activeChunkIndex))
@@ -266,6 +268,7 @@ internal object TeleVaultChunkPrefetchCoordinator {
                 val work: suspend () -> File = {
                     val encFile = VaultCacheManager.getEncryptedChunkTempFile(context, session.backupId, chunk.chunkIndex)
                     try {
+                        val fetchStartMs = System.currentTimeMillis()
                         val result = FloodWaitHelper.withFloodWaitRetry(maxAttempts = MAX_FLOOD_WAIT_ATTEMPTS) {
                             telegramClient.downloadFileByIdWithRetry(
                                 backendBaseUrl = session.backendUrl,
@@ -278,6 +281,10 @@ internal object TeleVaultChunkPrefetchCoordinator {
                         result.getOrElse { err ->
                             throw IOException("Failed to fetch chunk #${chunk.chunkIndex + 1}: ${err.message}", err)
                         }
+                        NetworkAdaptationEngine.recordTransferSample(
+                            bytesTransferred = chunk.encryptedSizeBytes.coerceAtLeast(encFile.length()),
+                            durationMs = (System.currentTimeMillis() - fetchStartMs).coerceAtLeast(1L)
+                        )
                         SeekableChunkCrypto.decryptSingleChunkToFile(encFile, session.password, plainFile)
                         VaultCacheManager.trimCachesToLimit(context, session.maxCacheBytes)
                         plainFile

@@ -21,8 +21,8 @@ import kotlin.math.roundToInt
  * [VaultCacheManager]'s bounded LRU cache for instant Google Photos-style scrolling.
  */
 object ThumbnailHelper {
-    private const val MAX_DIM_PX = 360
-    private const val WEBP_QUALITY = 75
+    private const val MAX_DIM_PX = 320
+    private const val WEBP_QUALITY = 68
 
     suspend fun getOrGenerateMediaThumbnail(
         context: Context,

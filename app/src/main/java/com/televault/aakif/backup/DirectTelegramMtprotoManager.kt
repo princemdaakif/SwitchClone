@@ -122,6 +122,7 @@ object DirectTelegramMtprotoManager {
     private val pendingRpcCalls = ConcurrentHashMap<String, CompletableDeferred<String>>()
     private val pendingUploadFiles = ConcurrentHashMap<String, File>()
     private val activeDownloadSinks = ConcurrentHashMap<String, ActiveDownloadSink>()
+    private val pendingAttemptAccountIds = ConcurrentHashMap<String, String>()
 
     fun attachContext(context: Context) {
         if (appContext == null) {
@@ -374,9 +375,13 @@ object DirectTelegramMtprotoManager {
             throw IllegalStateException("Connection to Telegram timed out. Please check your internet and tap Retry.")
         }
         val obj = json.parseToJsonElement(raw).jsonObject
+        val attemptId = obj["authAttemptId"]?.jsonPrimitive?.content.orEmpty()
+        if (attemptId.isNotBlank()) {
+            pendingAttemptAccountIds[attemptId] = EncryptedVaultPrefs.deriveDeterministicAccountId(cleanPhone)
+        }
         TelegramMtprotoSendCodeResponse(
             ok = true,
-            authAttemptId = obj["authAttemptId"]?.jsonPrimitive?.content.orEmpty(),
+            authAttemptId = attemptId,
             phoneMasked = obj["phoneMasked"]?.jsonPrimitive?.content.orEmpty(),
             codeDeliveryType = obj["codeDeliveryType"]?.jsonPrimitive?.content ?: "Telegram App / SMS",
             expiresInSec = 300
@@ -409,6 +414,14 @@ object DirectTelegramMtprotoManager {
                 val sessionToken = obj["sessionString"]?.jsonPrimitive?.content.orEmpty()
                 val userSummary = obj["userSummary"]?.jsonPrimitive?.content.orEmpty()
                 val phoneMasked = obj["phoneMasked"]?.jsonPrimitive?.content.orEmpty()
+                val derivedUserId = obj["userId"]?.jsonPrimitive?.content.orEmpty().ifBlank {
+                    val attemptSeed = if (!requires2fa) {
+                        pendingAttemptAccountIds.remove(authAttemptId)
+                    } else {
+                        pendingAttemptAccountIds[authAttemptId]
+                    }
+                    attemptSeed ?: EncryptedVaultPrefs.deriveDeterministicAccountId("$phoneMasked|$userSummary")
+                }
                 TelegramMtprotoVerifyResponse(
                     ok = true,
                     authenticated = !requires2fa && sessionToken.isNotBlank(),
@@ -416,6 +429,7 @@ object DirectTelegramMtprotoManager {
                     authAttemptId = authAttemptId,
                     passwordHint = obj["passwordHint"]?.jsonPrimitive?.content.orEmpty(),
                     sessionToken = sessionToken,
+                    userId = derivedUserId,
                     phoneMasked = phoneMasked,
                     accountLabel = obj["chatLabel"]?.jsonPrimitive?.content
                         ?: "Saved Messages (${userSummary.ifBlank { phoneMasked }})",
@@ -452,12 +466,17 @@ object DirectTelegramMtprotoManager {
                 val sessionToken = obj["sessionString"]?.jsonPrimitive?.content.orEmpty()
                 val userSummary = obj["userSummary"]?.jsonPrimitive?.content.orEmpty()
                 val phoneMasked = obj["phoneMasked"]?.jsonPrimitive?.content.orEmpty()
+                val derivedUserId = obj["userId"]?.jsonPrimitive?.content.orEmpty().ifBlank {
+                    pendingAttemptAccountIds.remove(authAttemptId)
+                        ?: EncryptedVaultPrefs.deriveDeterministicAccountId("$phoneMasked|$userSummary")
+                }
                 TelegramMtprotoVerifyResponse(
                     ok = true,
                     authenticated = sessionToken.isNotBlank(),
                     requires2fa = false,
                     authAttemptId = authAttemptId,
                     sessionToken = sessionToken,
+                    userId = derivedUserId,
                     phoneMasked = phoneMasked,
                     accountLabel = obj["chatLabel"]?.jsonPrimitive?.content
                         ?: "Saved Messages (${userSummary.ifBlank { phoneMasked }})",

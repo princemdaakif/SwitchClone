@@ -1,5 +1,6 @@
 package com.televault.aakif.backup
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -17,6 +18,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 @Serializable
@@ -179,6 +181,11 @@ class TelegramCloudClient {
         .writeTimeout(300, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    private val inFlightRemoteBackups =
+        ConcurrentHashMap<String, CompletableDeferred<Result<List<TelegramRemoteBackupSummary>>>>()
+    private val inFlightSavedSearch =
+        ConcurrentHashMap<String, CompletableDeferred<Result<SavedMessagesSearchResponse>>>()
 
     fun isDirectOnDeviceMode(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
@@ -369,29 +376,47 @@ class TelegramCloudClient {
         backupId: String,
         categoryId: String = ""
     ): Result<SavedMessagesSearchResponse> = withContext(Dispatchers.IO) {
-        if (isDirectOnDeviceMode(backendBaseUrl)) {
-            return@withContext DirectTelegramMtprotoManager.searchSavedMessagesByBackupId(
-                sessionString = sessionToken,
-                backupId = backupId,
-                categoryId = categoryId
-            )
+        val dedupKey = "${backendBaseUrl.trim()}|${sessionToken.hashCode()}|$backupId|$categoryId"
+        inFlightSavedSearch[dedupKey]?.takeIf { !it.isCompleted }?.let { return@withContext it.await() }
+        val deferred = CompletableDeferred<Result<SavedMessagesSearchResponse>>()
+        val existing = inFlightSavedSearch.putIfAbsent(dedupKey, deferred)
+        if (existing != null && !existing.isCompleted) {
+            return@withContext existing.await()
         }
-        runCatching {
-            val base = validateBackendUrl(backendBaseUrl).getOrThrow()
-            val encBkp = java.net.URLEncoder.encode(backupId, "UTF-8")
-            val encCat = java.net.URLEncoder.encode(categoryId, "UTF-8")
-            val req = Request.Builder()
-                .url("$base/api/telegram/saved-messages/search?backupId=$encBkp&category=$encCat")
-                .header("Authorization", "Bearer $sessionToken")
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    error("Saved Messages search failed (${resp.code})")
+        try {
+            val result = if (isDirectOnDeviceMode(backendBaseUrl)) {
+                DirectTelegramMtprotoManager.searchSavedMessagesByBackupId(
+                    sessionString = sessionToken,
+                    backupId = backupId,
+                    categoryId = categoryId
+                )
+            } else {
+                runCatching {
+                    val base = validateBackendUrl(backendBaseUrl).getOrThrow()
+                    val encBkp = java.net.URLEncoder.encode(backupId, "UTF-8")
+                    val encCat = java.net.URLEncoder.encode(categoryId, "UTF-8")
+                    val req = Request.Builder()
+                        .url("$base/api/telegram/saved-messages/search?backupId=$encBkp&category=$encCat")
+                        .header("Authorization", "Bearer $sessionToken")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        val text = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            error("Saved Messages search failed (${resp.code})")
+                        }
+                        json.decodeFromString<SavedMessagesSearchResponse>(text)
+                    }
                 }
-                json.decodeFromString<SavedMessagesSearchResponse>(text)
             }
+            deferred.complete(result)
+            result
+        } catch (t: Throwable) {
+            val fail = Result.failure<SavedMessagesSearchResponse>(t)
+            deferred.complete(fail)
+            fail
+        } finally {
+            inFlightSavedSearch.remove(dedupKey, deferred)
         }
     }
 
@@ -538,23 +563,41 @@ class TelegramCloudClient {
         backendBaseUrl: String,
         sessionToken: String
     ): Result<List<TelegramRemoteBackupSummary>> = withContext(Dispatchers.IO) {
-        if (isDirectOnDeviceMode(backendBaseUrl)) {
-            return@withContext DirectTelegramMtprotoManager.listBackupsFromSavedMessages(sessionToken)
+        val dedupKey = "${backendBaseUrl.trim()}|${sessionToken.hashCode()}"
+        inFlightRemoteBackups[dedupKey]?.takeIf { !it.isCompleted }?.let { return@withContext it.await() }
+        val deferred = CompletableDeferred<Result<List<TelegramRemoteBackupSummary>>>()
+        val existing = inFlightRemoteBackups.putIfAbsent(dedupKey, deferred)
+        if (existing != null && !existing.isCompleted) {
+            return@withContext existing.await()
         }
-        runCatching {
-            val base = validateBackendUrl(backendBaseUrl).getOrThrow()
-            val req = Request.Builder()
-                .url("$base/api/telegram/backups")
-                .header("Authorization", "Bearer $sessionToken")
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    error("Failed to fetch Saved Messages backups (${resp.code}): ${text.take(180)}")
+        try {
+            val result = if (isDirectOnDeviceMode(backendBaseUrl)) {
+                DirectTelegramMtprotoManager.listBackupsFromSavedMessages(sessionToken)
+            } else {
+                runCatching {
+                    val base = validateBackendUrl(backendBaseUrl).getOrThrow()
+                    val req = Request.Builder()
+                        .url("$base/api/telegram/backups")
+                        .header("Authorization", "Bearer $sessionToken")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        val text = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            error("Failed to fetch Saved Messages backups (${resp.code}): ${text.take(180)}")
+                        }
+                        json.decodeFromString<TelegramListBackupsResponse>(text).backups
+                    }
                 }
-                json.decodeFromString<TelegramListBackupsResponse>(text).backups
             }
+            deferred.complete(result)
+            result
+        } catch (t: Throwable) {
+            val fail = Result.failure<List<TelegramRemoteBackupSummary>>(t)
+            deferred.complete(fail)
+            fail
+        } finally {
+            inFlightRemoteBackups.remove(dedupKey, deferred)
         }
     }
 
