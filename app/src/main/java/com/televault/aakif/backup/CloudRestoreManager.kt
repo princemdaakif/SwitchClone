@@ -94,6 +94,7 @@ class CloudRestoreManager(
                 val libraryCategory = SavedMessagesLibraryCategory.fromId(manifest.libraryCategoryId)
                 val workDir = File(context.cacheDir, "cloud_restore/${manifest.backupId}").apply { mkdirs() }
                 val partsDir = File(workDir, "parts").apply { mkdirs() }
+                val mergedTmpFile = File(workDir, "$originalName.tmp")
                 val mergedFile = File(workDir, originalName)
                 val extractedDir = File(workDir, "extracted").apply { mkdirs() }
 
@@ -227,7 +228,7 @@ class CloudRestoreManager(
                 BackupCryptoEngine.decryptAndReassembleParts(
                     partFiles = partFiles,
                     password = password,
-                    outPlainArchive = mergedFile,
+                    outPlainArchive = mergedTmpFile,
                     expectedPlainSha256 = manifest.plainArchiveSha256
                 ) { partIdx, totalParts, mergedBytes, totalMerged ->
                     val mFrac = (mergedBytes.toFloat() / totalMerged.coerceAtLeast(1L)).coerceIn(0f, 1f)
@@ -251,6 +252,10 @@ class CloudRestoreManager(
                         )
                     )
                 }
+
+                if (mergedFile.exists()) mergedFile.delete()
+                check(mergedTmpFile.renameTo(mergedFile)) { "Atomic merge rename failed" }
+                DiagnosticLogBuffer.recordInfo("RESTORE", "MERGE_VERIFIED", "Merged archive SHA-256 verified")
 
                 // Only delete temp downloaded part chunks AFTER merged SHA-256 verification succeeds!
                 partsDir.deleteRecursively()
@@ -400,7 +405,10 @@ class CloudRestoreManager(
                         summaryText = "Restored ${restoredItems.size} from ${libraryCategory.displayTitle}, partial ${partialItems.size}, skipped ${skippedPermissions.size}"
                     )
                 )
+                DiagnosticLogBuffer.recordInfo("RESTORE", "RUN_OK", "Restore completed (${restoredItems.size} items)")
                 report
+            }.onFailure { err ->
+                DiagnosticLogBuffer.recordError("RESTORE", "RUN_FAIL", err.message ?: "Restore failed")
             }
         } finally {
             isRestoreActive.set(false)

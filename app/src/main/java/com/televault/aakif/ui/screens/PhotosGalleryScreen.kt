@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
@@ -60,10 +61,13 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -139,6 +143,11 @@ fun PhotosGalleryScreen(
     var selectedMediaKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     val gridState = rememberLazyGridState()
 
+    val albumCounts = remember(mediaItems) {
+        PhotoAlbumFilter.entries.associateWith { filter ->
+            filterMediaForAlbum(mediaItems, filter).size
+        }
+    }
     val filtered = remember(mediaItems, albumFilter) {
         filterMediaForAlbum(mediaItems, albumFilter)
     }
@@ -280,7 +289,7 @@ fun PhotosGalleryScreen(
             }
         }
 
-        // Albums Filter Bar
+        // Smart Albums Filter Bar with live counts
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -289,16 +298,86 @@ fun PhotosGalleryScreen(
                 .padding(horizontal = 16.dp)
         ) {
             PhotoAlbumFilter.entries.forEach { album ->
+                val count = albumCounts[album] ?: 0
+                val chipIcon = when (album) {
+                    PhotoAlbumFilter.CAMERA -> Icons.Rounded.PhotoCamera
+                    PhotoAlbumFilter.VIDEOS -> Icons.Rounded.Videocam
+                    PhotoAlbumFilter.SCREENSHOTS -> Icons.Rounded.Screenshot
+                    PhotoAlbumFilter.WHATSAPP -> Icons.Rounded.Chat
+                    PhotoAlbumFilter.FAVORITES -> Icons.Rounded.Favorite
+                    PhotoAlbumFilter.CLOUD_ONLY -> Icons.Rounded.CloudQueue
+                    PhotoAlbumFilter.ALL -> null
+                }
+                val labelText = if (album != PhotoAlbumFilter.ALL && count > 0) {
+                    "${album.label} ($count)"
+                } else {
+                    album.label
+                }
                 FilterChip(
                     selected = album == albumFilter,
                     onClick = { onSelectAlbum(album) },
-                    label = { Text(album.label, maxLines = 1) },
+                    leadingIcon = chipIcon?.let { ic ->
+                        { Icon(ic, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    },
+                    label = { Text(labelText, maxLines = 1) },
                     modifier = Modifier.testTag("photo_album_${album.name.lowercase()}")
                 )
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        // Compact Smart Album Insight Strip for Videos, Screenshots & WhatsApp
+        if (albumFilter in setOf(PhotoAlbumFilter.VIDEOS, PhotoAlbumFilter.SCREENSHOTS, PhotoAlbumFilter.WHATSAPP) && filtered.isNotEmpty()) {
+            val totalBytes = remember(filtered) { filtered.sumOf { it.sizeBytes } }
+            val pendingInAlbum = remember(filtered) { filtered.count { it.syncState == MediaSyncState.LOCAL_ONLY } }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag("smart_album_summary_strip")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${albumFilter.label} • ${filtered.size} item(s)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "${Formatters.formatBytes(totalBytes)} total" +
+                                if (pendingInAlbum > 0) " • $pendingInAlbum pending upload" else " • All backed up",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                        )
+                    }
+                    if (pendingInAlbum > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onTriggerBackupNow)
+                                .testTag("smart_album_backup_cta")
+                        ) {
+                            Text(
+                                text = "Back up",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Spacer(Modifier.height(6.dp))
+        }
 
         // Timeline Grid with Pinch-to-Zoom Columns + Scrub Indicator
         Box(
@@ -878,17 +957,38 @@ private fun RuleToggleRow(
     }
 }
 
-private fun filterMediaForAlbum(
+fun filterMediaForAlbum(
     mediaItems: List<GalleryMediaEntity>,
     albumFilter: PhotoAlbumFilter
 ): List<GalleryMediaEntity> = when (albumFilter) {
     PhotoAlbumFilter.ALL -> mediaItems
-    PhotoAlbumFilter.CAMERA -> mediaItems.filter { it.bucketName.contains("camera", ignoreCase = true) }
-    PhotoAlbumFilter.VIDEOS -> mediaItems.filter { it.isVideo }
-    PhotoAlbumFilter.SCREENSHOTS -> mediaItems.filter { it.bucketName.contains("screenshot", ignoreCase = true) }
-    PhotoAlbumFilter.WHATSAPP -> mediaItems.filter { it.bucketName.contains("whatsapp", ignoreCase = true) }
+    PhotoAlbumFilter.CAMERA -> mediaItems.filter { item ->
+        val isScreenshot = isScreenshotMedia(item)
+        !isScreenshot && (
+            item.bucketName.contains("camera", ignoreCase = true) ||
+                item.localPath.contains("/dcim/camera", ignoreCase = true)
+            )
+    }
+    PhotoAlbumFilter.VIDEOS -> mediaItems.filter { item ->
+        item.isVideo || item.mimeType.startsWith("video/", ignoreCase = true)
+    }
+    PhotoAlbumFilter.SCREENSHOTS -> mediaItems.filter(::isScreenshotMedia)
+    PhotoAlbumFilter.WHATSAPP -> mediaItems.filter(::isWhatsAppMedia)
     PhotoAlbumFilter.FAVORITES -> mediaItems.filter { it.isFavorite }
     PhotoAlbumFilter.CLOUD_ONLY -> mediaItems.filter { it.syncState == MediaSyncState.CLOUD_ONLY }
+}
+
+private fun isScreenshotMedia(item: GalleryMediaEntity): Boolean {
+    return item.bucketName.contains("screenshot", ignoreCase = true) ||
+        item.localPath.contains("screenshot", ignoreCase = true) ||
+        item.displayName.startsWith("Screenshot", ignoreCase = true) ||
+        item.displayName.startsWith("Screen_Recording", ignoreCase = true)
+}
+
+private fun isWhatsAppMedia(item: GalleryMediaEntity): Boolean {
+    return item.bucketName.contains("whatsapp", ignoreCase = true) ||
+        item.localPath.contains("whatsapp", ignoreCase = true) ||
+        item.displayName.contains("-WA", ignoreCase = true)
 }
 
 private fun buildTimelineSlots(filtered: List<GalleryMediaEntity>): List<TimelineSlot> {

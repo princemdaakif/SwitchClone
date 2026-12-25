@@ -151,6 +151,9 @@ class CloudBackupEngine(
                 val safeChunkBytes = BackupCryptoEngine.clampChunkSize(adaptive.chunkSizeBytes, apiCeiling)
 
                 val backupId = resumeRunId ?: generateBackupId()
+                if (rawLargeFileUri != null) {
+                    saveRawUriForRun(context, backupId, rawLargeFileUri.toString())
+                }
                 val workDir = File(context.cacheDir, "cloud_work/$backupId").apply { mkdirs() }
                 val warnings = mutableListOf<String>()
                 val manifestEntries = mutableListOf<CloudManifestEntry>()
@@ -158,10 +161,18 @@ class CloudBackupEngine(
                 var skippedUnchanged = 0
                 var deduplicatedCount = 0
                 var savedDuplicateBytes = 0L
+                var trackedOriginalFileName = ""
+                var trackedBackupMode = if (rawLargeFileUri != null) "LARGE_FILE" else if (incrementalOnly) "INCREMENTAL" else "SELECTIVE"
+                var trackedPlainSize = 0L
+                var trackedTotalEncBytes = 0L
+                var trackedPlainSha256 = ""
+                var trackedTotalParts = 0
+                var trackedUploadedCount = 0
 
                 val isRawSingleFile = rawLargeFileUri != null
                 val originalFileName: String
                 val sourceArchive: File
+                val stagingArchive: File
                 val backupModeLabel: String
 
                 if (rawLargeFileUri != null) {
@@ -169,6 +180,7 @@ class CloudBackupEngine(
                     val resolvedName = queryDisplayName(rawLargeFileUri) ?: "LargeFile_${backupId}.bin"
                     originalFileName = resolvedName
                     sourceArchive = File(workDir, resolvedName)
+                    stagingArchive = File(workDir, "$resolvedName.tmp")
 
                     onProgress(
                         CloudBackupProgressState(
@@ -181,7 +193,9 @@ class CloudBackupEngine(
                             progressFraction = 0.08f
                         )
                     )
-                    copyUriToTempFile(rawLargeFileUri, sourceArchive)
+                    copyUriToTempFile(rawLargeFileUri, stagingArchive)
+                    if (sourceArchive.exists()) sourceArchive.delete()
+                    check(stagingArchive.renameTo(sourceArchive)) { "Failed atomic staging rename" }
                     ensureSufficientStorage(workDir, sourceArchive.length() + 16L * 1024L * 1024L)
                     val fileSha = Formatters.sha256(sourceArchive)
                     manifestEntries += CloudManifestEntry(
@@ -196,6 +210,7 @@ class CloudBackupEngine(
                     originalFileName = customCollectedItems.first
                     backupModeLabel = if (incrementalOnly) "INCREMENTAL" else "APP_DATA"
                     sourceArchive = File(workDir, originalFileName)
+                    stagingArchive = File(workDir, "$originalFileName.tmp")
                     val existingIndex = if (incrementalOnly) {
                         dao.getAllIncrementalEntries().associateBy { it.itemKey }
                     } else emptyMap()
@@ -215,7 +230,7 @@ class CloudBackupEngine(
                         )
                     )
 
-                    SafeZipWriter(sourceArchive).use { zip ->
+                    SafeZipWriter(stagingArchive).use { zip ->
                         items.forEachIndexed { idx, item ->
                             checkPauseAndCancel()
                             if (idx % 20 == 0) {
@@ -286,6 +301,8 @@ class CloudBackupEngine(
                             }
                         }
                     }
+                    if (sourceArchive.exists()) sourceArchive.delete()
+                    check(stagingArchive.renameTo(sourceArchive)) { "Failed atomic archive rename" }
                 } else {
                     val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                     originalFileName = "Complete_Backup_$dateStamp.zip"
@@ -295,6 +312,7 @@ class CloudBackupEngine(
                         else -> "SELECTIVE"
                     }
                     sourceArchive = File(workDir, originalFileName)
+                    stagingArchive = File(workDir, "$originalFileName.tmp")
                     val existingIndex = if (incrementalOnly) {
                         dao.getAllIncrementalEntries().associateBy { it.itemKey }
                     } else emptyMap()
@@ -313,7 +331,7 @@ class CloudBackupEngine(
                     )
 
                     val safFolders = dao.getSafFoldersList()
-                    SafeZipWriter(sourceArchive).use { zip ->
+                    SafeZipWriter(stagingArchive).use { zip ->
                         collectSystemAndCommCategories(
                             zip = zip,
                             workDir = workDir,
@@ -420,6 +438,8 @@ class CloudBackupEngine(
                             }
                         }
                     }
+                    if (sourceArchive.exists()) sourceArchive.delete()
+                    check(stagingArchive.renameTo(sourceArchive)) { "Failed atomic archive rename" }
                 }
 
                 if (manifestEntries.isEmpty() && skippedUnchanged > 0) {
@@ -477,6 +497,43 @@ class CloudBackupEngine(
 
                 val existingPartsMap = dao.getPartsForBackup(backupId).associateBy { it.partIndex }
                 val totalEncBytes = encryptedParts.sumOf { it.sizeBytes }
+                trackedOriginalFileName = originalFileName
+                trackedBackupMode = backupModeLabel
+                trackedPlainSize = plainSize
+                trackedTotalEncBytes = totalEncBytes
+                trackedPlainSha256 = plainSha256
+                trackedTotalParts = encryptedParts.size
+
+                val initialUploadedCount = encryptedParts.count { part ->
+                    existingPartsMap[part.partIndex]?.let {
+                        it.status == "UPLOADED" && it.encryptedSha256 == part.encryptedSha256 && it.telegramFileId.isNotBlank()
+                    } == true
+                }
+                trackedUploadedCount = initialUploadedCount
+                dao.upsertBackupRun(
+                    CloudBackupRunEntity(
+                        backupId = backupId,
+                        originalFileName = originalFileName,
+                        createdAtMillis = backupCreatedAt,
+                        backupMode = backupModeLabel,
+                        categoriesCsv = selectedCategories.joinToString(",") { it.id },
+                        itemCount = manifestEntries.size,
+                        skippedUnchangedCount = skippedUnchanged,
+                        deduplicatedCount = deduplicatedCount,
+                        plainSizeBytes = plainSize,
+                        encryptedSizeBytes = totalEncBytes,
+                        plainArchiveSha256 = plainSha256,
+                        manifestFileId = "",
+                        manifestMessageId = 0L,
+                        partsJson = "[]",
+                        manifestJson = "",
+                        status = if (isPausedFlag.get()) "PAUSED" else "IN_PROGRESS",
+                        verificationStatus = "PENDING",
+                        uploadedPartsCount = initialUploadedCount,
+                        totalPartsCount = encryptedParts.size
+                    )
+                )
+
                 var uploadedBytesOverall = 0L
                 val startMs = System.currentTimeMillis()
                 val uploadedDescriptors = mutableListOf<CloudPartDescriptor>()
@@ -489,20 +546,30 @@ class CloudBackupEngine(
                     }
                     val fileIdTag = "FILE_${part.partIndex.toString().padStart(partWidth, '0')}"
 
-                    // Reuse already-uploaded checkpoint OR identical encrypted part SHA-256
+                    // Reuse already-uploaded checkpoint OR identical encrypted part SHA-256 (idempotent retry guard)
+                    val directExisting = if (client.isDirectOnDeviceMode(backendUrl)) {
+                        DirectTelegramMtprotoManager.findUploadedMessageByChecksum(
+                            backupId = backupId,
+                            encryptedSha256 = part.encryptedSha256,
+                            partIndex = part.partIndex
+                        )
+                    } else null
+
                     val savedCheckpoint = existingPartsMap[part.partIndex]?.takeIf {
                         it.status == "UPLOADED" && it.encryptedSha256 == part.encryptedSha256 && it.telegramFileId.isNotBlank()
                     } ?: dao.findUploadedPartBySha(part.encryptedSha256)?.takeIf { it.telegramFileId.isNotBlank() }
 
-                    if (savedCheckpoint != null) {
+                    if (savedCheckpoint != null || directExisting != null) {
+                        val reusedFileId = savedCheckpoint?.telegramFileId ?: directExisting!!.fileId
+                        val reusedMsgId = savedCheckpoint?.telegramMessageId ?: directExisting!!.messageId
                         val reused = CloudPartDescriptor(
                             partIndex = part.partIndex,
                             totalParts = part.totalParts,
                             fileId = fileIdTag,
                             originalFileName = originalFileName,
                             fileName = part.file.name,
-                            telegramFileId = savedCheckpoint.telegramFileId,
-                            telegramMessageId = savedCheckpoint.telegramMessageId,
+                            telegramFileId = reusedFileId,
+                            telegramMessageId = reusedMsgId,
                             plainSizeBytes = part.plainSizeBytes,
                             encryptedSizeBytes = part.sizeBytes,
                             encryptedSha256 = part.encryptedSha256,
@@ -587,6 +654,7 @@ class CloudBackupEngine(
                         status = "UPLOADED"
                     )
                     uploadedDescriptors += descriptor
+                    trackedUploadedCount = uploadedDescriptors.size
 
                     dao.upsertBackupPart(
                         CloudBackupPartEntity(
@@ -760,6 +828,8 @@ class CloudBackupEngine(
                 }
 
                 workDir.deleteRecursively()
+                clearRawUriForRun(context, backupId)
+                DiagnosticLogBuffer.recordInfo("BACKUP", "RUN_OK", "Encrypted backup completed (${manifest.parts.size} parts)")
                 onProgress(
                     CloudBackupProgressState(
                         isRunning = false,
@@ -779,6 +849,20 @@ class CloudBackupEngine(
                     )
                 )
                 manifest
+            }.onFailure { err ->
+                DiagnosticLogBuffer.recordError("BACKUP", "RUN_FAIL", err.message ?: "Backup run failed")
+                val targetId = resumeRunId ?: dao.getBackupRunsList().firstOrNull { it.status == "IN_PROGRESS" || it.status == "PAUSED" }?.backupId
+                if (!targetId.isNullOrBlank() && !isCancelledFlag.get()) {
+                    val existing = dao.getBackupRun(targetId)
+                    if (existing != null) {
+                        dao.upsertBackupRun(
+                            existing.copy(
+                                status = if (isPausedFlag.get()) "PAUSED" else "FAILED",
+                                errorMessage = err.message ?: "Backup interrupted — tap Retry to resume"
+                            )
+                        )
+                    }
+                }
             }
         } finally {
             isOperationActive.set(false)
@@ -927,5 +1011,34 @@ class CloudBackupEngine(
             Thread.sleep(250)
         }
         if (isCancelledFlag.get()) error("Operation cancelled")
+    }
+
+    companion object {
+        private const val QUEUE_META_PREFS = "televault_backup_queue_meta"
+
+        fun saveRawUriForRun(context: Context, backupId: String, uriString: String) {
+            runCatching {
+                context.getSharedPreferences(QUEUE_META_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("uri_$backupId", uriString)
+                    .apply()
+            }
+        }
+
+        fun getRawUriForRun(context: Context, backupId: String): String? {
+            return runCatching {
+                context.getSharedPreferences(QUEUE_META_PREFS, Context.MODE_PRIVATE)
+                    .getString("uri_$backupId", null)
+            }.getOrNull()
+        }
+
+        fun clearRawUriForRun(context: Context, backupId: String) {
+            runCatching {
+                context.getSharedPreferences(QUEUE_META_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove("uri_$backupId")
+                    .apply()
+            }
+        }
     }
 }

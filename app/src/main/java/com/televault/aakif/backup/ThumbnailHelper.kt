@@ -21,8 +21,11 @@ import kotlin.math.roundToInt
  * [VaultCacheManager]'s bounded LRU cache for instant Google Photos-style scrolling.
  */
 object ThumbnailHelper {
-    private const val MAX_DIM_PX = 320
-    private const val WEBP_QUALITY = 68
+    const val MAX_DIM_PX = 360
+    const val WEBP_QUALITY = 64
+    const val TARGET_MAX_THUMB_BYTES = 16 * 1024L
+
+    private val pathLruCache = android.util.LruCache<String, String>(256)
 
     suspend fun getOrGenerateMediaThumbnail(
         context: Context,
@@ -31,9 +34,18 @@ object ThumbnailHelper {
         isVideo: Boolean,
         maxTotalCacheBytes: Long = 500L * 1024L * 1024L
     ): File? = withContext(Dispatchers.IO) {
+        pathLruCache.get(mediaKey)?.let { cachedPath ->
+            val cachedFile = File(cachedPath)
+            if (cachedFile.exists() && cachedFile.length() > 200L) {
+                return@withContext cachedFile
+            } else {
+                pathLruCache.remove(mediaKey)
+            }
+        }
         val outFile = VaultCacheManager.getThumbnailFile(context, mediaKey)
         if (outFile.exists() && outFile.length() > 200L) {
             outFile.setLastModified(System.currentTimeMillis())
+            pathLruCache.put(mediaKey, outFile.absolutePath)
             return@withContext outFile
         }
         if (localUriString.isBlank()) return@withContext null
@@ -56,15 +68,27 @@ object ThumbnailHelper {
                 @Suppress("DEPRECATION")
                 Bitmap.CompressFormat.WEBP
             }
-            FileOutputStream(outFile).use { fos ->
-                scaled.compress(format, WEBP_QUALITY, fos)
-                fos.flush()
-            }
+            var quality = WEBP_QUALITY
+            do {
+                val tmpOut = File(outFile.parentFile, "${outFile.name}.tmp")
+                FileOutputStream(tmpOut).use { fos ->
+                    scaled.compress(format, quality, fos)
+                    fos.flush()
+                }
+                if (tmpOut.length() <= TARGET_MAX_THUMB_BYTES || quality <= 36) {
+                    if (outFile.exists()) outFile.delete()
+                    tmpOut.renameTo(outFile)
+                    break
+                }
+                tmpOut.delete()
+                quality -= 10
+            } while (quality >= 36)
             true
         }.getOrDefault(false)
         scaled.recycle()
 
         if (saved && outFile.exists()) {
+            pathLruCache.put(mediaKey, outFile.absolutePath)
             VaultCacheManager.trimCachesToLimit(context, maxTotalCacheBytes)
             outFile
         } else {

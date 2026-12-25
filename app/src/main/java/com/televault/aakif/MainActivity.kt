@@ -22,15 +22,20 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Folder
@@ -47,6 +52,7 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +66,7 @@ import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
@@ -75,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -445,6 +453,7 @@ private fun TeleVaultAppRoot(
     val setupCompleted by viewModel.setupCompletedState.collectAsStateWithLifecycle()
     val onboardingCompleted by viewModel.onboardingCompleted.collectAsStateWithLifecycle()
     val needsVaultPasswordForAccount by viewModel.needsVaultPasswordForAccount.collectAsStateWithLifecycle()
+    val detectedRemoteMasterIndex by viewModel.detectedRemoteMasterIndex.collectAsStateWithLifecycle()
 
     if (setupCompleted == null) {
         Box(
@@ -735,7 +744,24 @@ private fun TeleVaultAppRoot(
     }
 
     val currentDestRouteIsPermissions = currentDestination?.hasRoute(RoutePermissions::class) == true
-    if (settings.telegramLinked && needsVaultPasswordForAccount && !currentDestRouteIsPermissions && !showTelegramConnectDialog) {
+    val detectedIndex = detectedRemoteMasterIndex
+    if (settings.telegramLinked && detectedIndex != null && !currentDestRouteIsPermissions && !showTelegramConnectDialog) {
+        val dateText = if (detectedIndex.timestampMillis > 0L) {
+            " • ${com.televault.aakif.util.Formatters.formatTimestamp(detectedIndex.timestampMillis)}"
+        } else ""
+        BackupPasswordPromptDialog(
+            title = "Cloud Vault Index Detected",
+            subtitle = "Found your encrypted Saved Messages index (${com.televault.aakif.util.Formatters.formatBytes(detectedIndex.fileSize)}$dateText). Enter your Vault Password or 12-word recovery phrase to restore your cloud library.",
+            showScheduleStoreOption = false,
+            confirmLabel = "Unlock & Restore",
+            onConfirm = { secret, _ ->
+                viewModel.restoreDetectedMasterIndex(secret)
+            },
+            onDismiss = {
+                viewModel.dismissDetectedRemoteMasterIndex()
+            }
+        )
+    } else if (settings.telegramLinked && needsVaultPasswordForAccount && !currentDestRouteIsPermissions && !showTelegramConnectDialog) {
         BackupPasswordPromptDialog(
             title = "Set Vault Password (One-Time)",
             subtitle = "First time using this Telegram account on this phone. Your Vault Password will be saved securely in Android Keystore so you won't be asked again on this account.",
@@ -925,6 +951,7 @@ private fun TeleVaultAppRoot(
                 if (activeAudio != null && isTopLevelRoute) {
                     AudioMiniPlayerBar(
                         audio = activeAudio,
+                        onSelectQueueTrack = { idx -> viewModel.selectAudioQueueTrack(idx) },
                         onClose = { viewModel.closeAudioPlayer() }
                     )
                 }
@@ -985,19 +1012,27 @@ private fun TeleVaultAppRoot(
                 startDestination = startDest,
                 enterTransition = {
                     val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
-                    if (settings.animationsEnabled) fadeIn(tween(160, easing = m3Easing)) else androidx.compose.animation.EnterTransition.None
+                    if (settings.animationsEnabled) {
+                        fadeIn(tween(180, easing = m3Easing)) +
+                            androidx.compose.animation.scaleIn(initialScale = 0.98f, animationSpec = tween(180, easing = m3Easing))
+                    } else androidx.compose.animation.EnterTransition.None
                 },
                 exitTransition = {
                     val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
-                    if (settings.animationsEnabled) fadeOut(tween(120, easing = m3Easing)) else androidx.compose.animation.ExitTransition.None
+                    if (settings.animationsEnabled) fadeOut(tween(140, easing = m3Easing))
+                    else androidx.compose.animation.ExitTransition.None
                 },
                 popEnterTransition = {
                     val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
-                    if (settings.animationsEnabled) fadeIn(tween(160, easing = m3Easing)) else androidx.compose.animation.EnterTransition.None
+                    if (settings.animationsEnabled) {
+                        fadeIn(tween(180, easing = m3Easing)) +
+                            androidx.compose.animation.scaleIn(initialScale = 0.98f, animationSpec = tween(180, easing = m3Easing))
+                    } else androidx.compose.animation.EnterTransition.None
                 },
                 popExitTransition = {
                     val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
-                    if (settings.animationsEnabled) fadeOut(tween(120, easing = m3Easing)) else androidx.compose.animation.ExitTransition.None
+                    if (settings.animationsEnabled) fadeOut(tween(140, easing = m3Easing))
+                    else androidx.compose.animation.ExitTransition.None
                 }
             ) {
                 composable<RoutePermissions> {
@@ -1034,7 +1069,16 @@ private fun TeleVaultAppRoot(
                 }
 
                 composable<RouteHome> {
-                    val q = globalSearchQuery.trim().lowercase()
+                    var debouncedHomeSearch by remember { mutableStateOf("") }
+                    LaunchedEffect(globalSearchQuery) {
+                        if (globalSearchQuery.isBlank()) {
+                            debouncedHomeSearch = ""
+                        } else {
+                            kotlinx.coroutines.delay(250)
+                            debouncedHomeSearch = globalSearchQuery
+                        }
+                    }
+                    val q = debouncedHomeSearch.trim().lowercase()
                     val filteredPhotos = remember(galleryMediaItems, q) {
                         if (q.isEmpty()) galleryMediaItems.take(12)
                         else galleryMediaItems.filter { it.displayName.lowercase().contains(q) }.take(12)
@@ -1064,6 +1108,7 @@ private fun TeleVaultAppRoot(
                         onRetryQueueClick = { viewModel.retryBackupQueue() },
                         onRetryRunClick = { run -> viewModel.retryBackupRun(run) },
                         onDismissRunClick = { run -> viewModel.dismissBackupRun(run) },
+                        onRestoreRunClick = { run -> viewModel.openRestorePickerForRun(run) },
                         onOpenPhotosClick = {
                             viewModel.updatePhotoAlbumFilter(PhotoAlbumFilter.ALL)
                             navigateToTopLevel(RoutePhotos)
@@ -1099,7 +1144,8 @@ private fun TeleVaultAppRoot(
                         },
                         onConnectTelegramClick = { showTelegramConnectDialog = true },
                         onTogglePauseCloud = { viewModel.togglePauseCloudTransfer() },
-                        onCancelCloud = { viewModel.cancelCloudTransfer() }
+                        onCancelCloud = { viewModel.cancelCloudTransfer() },
+                        isLoading = isLoadingDrive || isSyncingGallery
                     )
                 }
 
@@ -1371,6 +1417,9 @@ private fun TeleVaultAppRoot(
                 composable<RouteOffline> {
                     OfflineFilesScreen(
                         offlineEntries = offlineCloudEntries,
+                        autoPinFavoritesEnabled = settings.autoPinFavoritesOffline,
+                        offlineBudgetBytes = settings.cacheLimitPreset.maxBytes,
+                        onToggleAutoPinFavorites = { enabled -> viewModel.setAutoPinFavoritesOffline(enabled) },
                         onOpenEntry = { entry ->
                             val pw = viewModel.getSessionDecryptPassword()
                             if (pw.isNotBlank()) viewModel.openCloudVaultEntryWithPassword(entry, pw)
@@ -1420,6 +1469,12 @@ private fun TeleVaultAppRoot(
 
     val reclaimPrompt = freeUpSpacePrompt
     if (reclaimPrompt != null) {
+        var cleanPhoneCopies by remember(reclaimPrompt) { mutableStateOf(reclaimPrompt.items.isNotEmpty()) }
+        var trashDuplicates by remember(reclaimPrompt) { mutableStateOf(reclaimPrompt.duplicateEntries.isNotEmpty()) }
+        val selectedReclaimBytes =
+            (if (cleanPhoneCopies) reclaimPrompt.totalBytes else 0L) +
+                (if (trashDuplicates) reclaimPrompt.duplicateBytes else 0L)
+
         AlertDialog(
             onDismissRequest = { viewModel.dismissFreeUpSpacePrompt() },
             icon = {
@@ -1429,31 +1484,117 @@ private fun TeleVaultAppRoot(
                     tint = MaterialTheme.colorScheme.primary
                 )
             },
-            title = { Text("Backup complete — free up space?") },
+            title = { Text("Backup complete — cleanup ready") },
             text = {
-                Text(
-                    "You can safely remove ${reclaimPrompt.items.size} verified photo(s) and video(s) " +
-                        "(${Formatters.formatBytes(reclaimPrompt.totalBytes)}) from your phone. " +
-                        "Encrypted copies stay ready in your cloud vault anytime."
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Reclaim up to ${Formatters.formatBytes(reclaimPrompt.totalBytes + reclaimPrompt.duplicateBytes)} safely without losing any original files.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (reclaimPrompt.items.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { cleanPhoneCopies = !cleanPhoneCopies }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Checkbox(
+                                    checked = cleanPhoneCopies,
+                                    onCheckedChange = { cleanPhoneCopies = it }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Free up phone copies (${reclaimPrompt.items.size})",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "${Formatters.formatBytes(reclaimPrompt.totalBytes)} • Verified in Telegram Saved Messages",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (reclaimPrompt.duplicateEntries.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { trashDuplicates = !trashDuplicates }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Checkbox(
+                                    checked = trashDuplicates,
+                                    onCheckedChange = { trashDuplicates = it }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Trash duplicate backups (${reclaimPrompt.duplicateEntries.size})",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "${Formatters.formatBytes(reclaimPrompt.duplicateBytes)} • Keeps newest copy & moves extras to 30-day Trash",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
+                    enabled = cleanPhoneCopies || trashDuplicates,
                     onClick = {
                         viewModel.dismissFreeUpSpacePrompt()
-                        requestFreeUpDeviceSpace(reclaimPrompt.items)
+                        if (trashDuplicates && reclaimPrompt.duplicateEntries.isNotEmpty()) {
+                            viewModel.trashPostBackupDuplicates(reclaimPrompt.duplicateEntries)
+                        }
+                        if (cleanPhoneCopies && reclaimPrompt.items.isNotEmpty()) {
+                            requestFreeUpDeviceSpace(reclaimPrompt.items)
+                        }
                     },
                     modifier = Modifier.testTag("post_backup_free_up_button")
                 ) {
-                    Text("Free Up Space")
+                    Text(
+                        if (selectedReclaimBytes > 0L) "Clean (${Formatters.formatBytes(selectedReclaimBytes)})"
+                        else "Clean Selected"
+                    )
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = { viewModel.dismissFreeUpSpacePrompt() },
-                    modifier = Modifier.testTag("post_backup_free_up_dismiss")
-                ) {
-                    Text("Not Now")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (reclaimPrompt.duplicateEntries.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                viewModel.dismissFreeUpSpacePrompt()
+                                viewModel.refreshCleanerScan()
+                                navController.navigate(RouteCleaner) { launchSingleTop = true }
+                            }
+                        ) {
+                            Text("Review")
+                        }
+                    }
+                    TextButton(
+                        onClick = { viewModel.dismissFreeUpSpacePrompt() },
+                        modifier = Modifier.testTag("post_backup_free_up_dismiss")
+                    ) {
+                        Text("Not Now")
+                    }
                 }
             }
         )

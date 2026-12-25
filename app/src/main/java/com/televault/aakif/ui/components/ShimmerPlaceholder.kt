@@ -137,3 +137,57 @@ fun FilesListShimmerSkeleton(
         }
     }
 }
+
+@Composable
+fun HomeRecentShimmerSkeleton(
+    itemCount: Int = 4,
+    modifier: Modifier = Modifier
+) {
+    val pulseAlpha = rememberSkeletonPulseAlpha()
+    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = pulseAlpha }
+    ) {
+        repeat(itemCount) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(68.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 14.dp, vertical = 11.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(placeholderColor)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.62f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(placeholderColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.36f)
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(placeholderColor)
+                    )
+                }
+            }
+        }
+    }
+}

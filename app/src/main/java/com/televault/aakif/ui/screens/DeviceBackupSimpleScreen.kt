@@ -672,8 +672,18 @@ fun DeviceBackupSimpleScreen(
                         .testTag("manage_apps_search_input")
                 )
 
-                val filteredApps = remember(unifiedApps, appPickerSearch) {
-                    val q = appPickerSearch.trim().lowercase()
+                var debouncedAppPickerSearch by remember { mutableStateOf("") }
+                LaunchedEffect(appPickerSearch) {
+                    if (appPickerSearch.isBlank()) {
+                        debouncedAppPickerSearch = ""
+                    } else {
+                        kotlinx.coroutines.delay(250)
+                        debouncedAppPickerSearch = appPickerSearch
+                    }
+                }
+
+                val filteredApps = remember(unifiedApps, debouncedAppPickerSearch) {
+                    val q = debouncedAppPickerSearch.trim().lowercase()
                     if (q.isEmpty()) unifiedApps
                     else unifiedApps.filter {
                         it.appName.lowercase().contains(q) || it.packageName.lowercase().contains(q)

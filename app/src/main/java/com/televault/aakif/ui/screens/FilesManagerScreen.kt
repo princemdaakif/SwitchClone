@@ -267,10 +267,20 @@ fun FilesManagerScreen(
         if (uri != null) onAddSafFolder(uri)
     }
 
-    val usingMediaStoreQuery = activeSource == FileManagerSource.DEVICE &&
-        (selectedCategory != FileCategoryFilter.ALL || searchQuery.isNotBlank() || !hasAllFilesAccess)
+    var debouncedSearchQuery by remember { mutableStateOf("") }
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isBlank()) {
+            debouncedSearchQuery = ""
+        } else {
+            kotlinx.coroutines.delay(250)
+            debouncedSearchQuery = searchQuery
+        }
+    }
 
-    LaunchedEffect(activeSource, currentLocalDirPath, selectedCategory, searchQuery, localRefreshTick, hasAllFilesAccess, hasMediaAccess) {
+    val usingMediaStoreQuery = activeSource == FileManagerSource.DEVICE &&
+        (selectedCategory != FileCategoryFilter.ALL || debouncedSearchQuery.isNotBlank() || !hasAllFilesAccess)
+
+    LaunchedEffect(activeSource, currentLocalDirPath, selectedCategory, debouncedSearchQuery, localRefreshTick, hasAllFilesAccess, hasMediaAccess) {
         if (activeSource == FileManagerSource.DEVICE) {
             isLoadingLocal = true
             localPageOffset = 0
@@ -279,7 +289,7 @@ fun FilesManagerScreen(
                     val page = LocalDeviceMediaScanner.loadMediaStoreCategoryPage(
                         context = context,
                         category = selectedCategory,
-                        query = searchQuery,
+                        query = debouncedSearchQuery,
                         offset = 0,
                         limit = 50
                     )
@@ -318,7 +328,7 @@ fun FilesManagerScreen(
                 val page = LocalDeviceMediaScanner.loadMediaStoreCategoryPage(
                     context = context,
                     category = selectedCategory,
-                    query = searchQuery,
+                    query = debouncedSearchQuery,
                     offset = localPageOffset,
                     limit = 50
                 )
@@ -332,21 +342,21 @@ fun FilesManagerScreen(
         }
     }
 
-    val childVirtualFolders = remember(virtualFolders, currentCloudFolder, searchQuery, selectedCategory) {
-        if (searchQuery.isNotBlank() || selectedCategory != FileCategoryFilter.ALL) emptyList()
+    val childVirtualFolders = remember(virtualFolders, currentCloudFolder, debouncedSearchQuery, selectedCategory) {
+        if (debouncedSearchQuery.isNotBlank() || selectedCategory != FileCategoryFilter.ALL) emptyList()
         else virtualFolders.filter { it.parentPath == currentCloudFolder }
     }
 
     val filteredCloudEntries = remember(
-        cloudEntries, currentCloudFolder, searchQuery, selectedCategory, sortField, sortAscending
+        cloudEntries, currentCloudFolder, debouncedSearchQuery, selectedCategory, sortField, sortAscending
     ) {
         val list = cloudEntries.filter { entry ->
-            val matchFolder = if (searchQuery.isNotBlank() || selectedCategory != FileCategoryFilter.ALL) true
+            val matchFolder = if (debouncedSearchQuery.isNotBlank() || selectedCategory != FileCategoryFilter.ALL) true
             else entry.virtualFolderPath == currentCloudFolder
-            val matchQuery = searchQuery.isBlank() ||
-                entry.originalFileName.contains(searchQuery, ignoreCase = true) ||
-                entry.backupId.contains(searchQuery, ignoreCase = true) ||
-                entry.categoryId.contains(searchQuery, ignoreCase = true)
+            val matchQuery = debouncedSearchQuery.isBlank() ||
+                entry.originalFileName.contains(debouncedSearchQuery, ignoreCase = true) ||
+                entry.backupId.contains(debouncedSearchQuery, ignoreCase = true) ||
+                entry.categoryId.contains(debouncedSearchQuery, ignoreCase = true)
             val matchCat = matchesCategory(entry.originalFileName, entry.mimeType, entry.categoryId, selectedCategory)
             matchFolder && matchQuery && matchCat
         }
@@ -359,10 +369,10 @@ fun FilesManagerScreen(
         if (sortAscending) sorted else sorted.reversed()
     }
 
-    val filteredLocalItems = remember(localItems, searchQuery, selectedCategory, sortField, sortAscending) {
+    val filteredLocalItems = remember(localItems, debouncedSearchQuery, selectedCategory, sortField, sortAscending) {
         val list = localItems.filter { item ->
-            val matchQuery = searchQuery.isBlank() || item.name.contains(searchQuery, ignoreCase = true)
-            val matchCat = if (item.isDirectory && searchQuery.isBlank()) {
+            val matchQuery = debouncedSearchQuery.isBlank() || item.name.contains(debouncedSearchQuery, ignoreCase = true)
+            val matchCat = if (item.isDirectory && debouncedSearchQuery.isBlank()) {
                 selectedCategory == FileCategoryFilter.ALL
             } else {
                 matchesCategory(item.name, item.mimeType, "", selectedCategory)
@@ -653,11 +663,43 @@ fun FilesManagerScreen(
                         FilesListShimmerSkeleton(modifier = Modifier.weight(1f))
                     } else {
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "No files in this folder yet",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(46.dp)
+                                )
+                                Text(
+                                    text = if (debouncedSearchQuery.isNotBlank()) "No matching cloud files" else "No files in this folder yet",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (debouncedSearchQuery.isNotBlank()) "Try clearing your search filter." else "Upload a file to encrypt and store it in Saved Messages.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = {
+                                        if (debouncedSearchQuery.isNotBlank()) searchQuery = ""
+                                        else pickFileLauncher.launch(arrayOf("*/*"))
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("files_cloud_empty_cta")
+                                ) {
+                                    Text(
+                                        text = if (debouncedSearchQuery.isNotBlank()) "Clear Search" else "Upload File",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
                 } else if (isGridView) {
@@ -1450,12 +1492,15 @@ private fun CloudEntryListRow(
         tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .height(68.dp)
             .clip(RoundedCornerShape(16.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,

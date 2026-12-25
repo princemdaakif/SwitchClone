@@ -96,8 +96,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,6 +112,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.televault.aakif.BuildConfig
 import com.televault.aakif.backup.BackupScheduleMode
+import com.televault.aakif.backup.DiagnosticLogBuffer
 import com.televault.aakif.backup.ShizukuEngineStatus
 import com.televault.aakif.backup.TelegramChunkPreset
 import com.televault.aakif.data.local.AppSettings
@@ -455,12 +461,24 @@ fun SettingsScreen(
             )
         }
         ActiveSettingsSheet.DIAGNOSTICS -> {
+            val clipboard = LocalClipboardManager.current
+            var logRefreshTick by remember { mutableStateOf(0) }
+            val logEntries = remember(logRefreshTick) { DiagnosticLogBuffer.snapshot() }
+            val exportedLogText = remember(logEntries, cloudRunsCount, backupAccessMode) {
+                buildString {
+                    appendLine("TeleVault v${BuildConfig.VERSION_NAME} | SDK ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
+                    appendLine("Engine: ${backupAccessMode.label} | Net: ${settings.networkMode.label} | Chunk: ${settings.telegramChunkPreset.label}")
+                    appendLine("Recorded Runs: $cloudRunsCount")
+                    appendLine("---")
+                    append(DiagnosticLogBuffer.exportText())
+                }
+            }
             ModalBottomSheet(
                 onDismissRequest = { activeSheet = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             ) {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
@@ -473,16 +491,75 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.padding(14.dp)
                         ) {
                             Text("App: TeleVault v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
                             Text("Android SDK ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE}) • ${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64"}", style = MaterialTheme.typography.bodySmall)
                             Text("Backup Engine: ${backupAccessMode.label}", style = MaterialTheme.typography.bodySmall)
                             Text("Network Mode: ${settings.networkMode.label} (Low Data: ${settings.lowDataMode})", style = MaterialTheme.typography.bodySmall)
-                            Text("Chunk Preset: ${settings.telegramChunkPreset.label}", style = MaterialTheme.typography.bodySmall)
-                            Text("Recorded Cloud Runs: $cloudRunsCount", style = MaterialTheme.typography.bodySmall)
+                            Text("Chunk Preset: ${settings.telegramChunkPreset.label} • Runs: $cloudRunsCount", style = MaterialTheme.typography.bodySmall)
                         }
+                    }
+                    Text(
+                        text = "Privacy-Safe Event Log (${logEntries.size} entries — zero tokens/paths)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 220.dp)
+                    ) {
+                        val scrollState = rememberScrollState()
+                        Text(
+                            text = if (logEntries.isEmpty()) "No warnings or diagnostic events recorded yet." else DiagnosticLogBuffer.exportText(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .padding(12.dp)
+                                .verticalScroll(scrollState)
+                                .testTag("diagnostics_log_text")
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = { clipboard.setText(AnnotatedString(exportedLogText)) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("diagnostics_copy_button")
+                        ) { Text("Copy") }
+                        OutlinedButton(
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "TeleVault Diagnostics Log")
+                                    putExtra(Intent.EXTRA_TEXT, exportedLogText)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Export Diagnostics Log"))
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("diagnostics_share_button")
+                        ) { Text("Share") }
+                        TextButton(
+                            onClick = {
+                                DiagnosticLogBuffer.clear()
+                                logRefreshTick++
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("diagnostics_clear_button")
+                        ) { Text("Clear") }
                     }
                     Button(
                         onClick = { activeSheet = null },
@@ -495,7 +572,16 @@ fun SettingsScreen(
         null -> Unit
     }
 
-    val q = searchQuery.trim().lowercase()
+    var debouncedSearchQuery by remember { mutableStateOf("") }
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isBlank()) {
+            debouncedSearchQuery = ""
+        } else {
+            kotlinx.coroutines.delay(250)
+            debouncedSearchQuery = searchQuery
+        }
+    }
+    val q = debouncedSearchQuery.trim().lowercase()
     fun matches(vararg keywords: String): Boolean = q.isEmpty() || keywords.any { it.lowercase().contains(q) }
 
     val displayName = settings.telegramChatLabel.ifBlank {
@@ -815,7 +901,7 @@ fun SettingsScreen(
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Security,
                                     title = if (settings.hasPinConfigured) "Change App Lock PIN" else "Set App Lock PIN",
-                                    subtitle = "Salted SHA-256 PIN lock",
+                                    subtitle = "PBKDF2-HMAC-SHA256 PIN lock (120k)",
                                     onClick = { showPinDialog = true },
                                     modifier = Modifier.testTag("settings_set_pin_row")
                                 )

@@ -100,13 +100,69 @@ data class AppSettings(
     val appDataTargetsJson: String = "[]",
     val perAppBackupConfigsJson: String = "{}",
     val networkMode: NetworkPerformanceMode = NetworkPerformanceMode.AUTO,
-    val lowDataMode: Boolean = false
+    val lowDataMode: Boolean = false,
+    val autoPinFavoritesOffline: Boolean = true
 ) {
     val hasEncryptionPasswordConfigured: Boolean
         get() = backupPasswordVerifierHex.isNotBlank()
 
     val hasPinConfigured: Boolean
         get() = appLockPinHash.isNotBlank() && appLockPinSalt.isNotBlank()
+}
+
+object PinCryptoHelper {
+    private const val PBKDF2_PREFIX = "pbkdf2v1:"
+    private const val PBKDF2_ITERATIONS = 120_000
+
+    fun hashPinPbkdf2(pin: CharArray, explicitSaltHex: String? = null): Pair<String, String> {
+        return try {
+            val saltBytes = if (explicitSaltHex != null) {
+                hexToBytes(explicitSaltHex)
+            } else {
+                ByteArray(16).also { SecureRandom().nextBytes(it) }
+            }
+            val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
+            val derived = BackupCryptoEngine.deriveAesKey(pin, saltBytes, PBKDF2_ITERATIONS).encoded
+            val hashHex = derived.joinToString("") { "%02x".format(it) }
+            derived.fill(0)
+            saltHex to "$PBKDF2_PREFIX$hashHex"
+        } finally {
+            pin.fill('\u0000')
+        }
+    }
+
+    fun verifyPin(pin: CharArray, saltHex: String, storedHash: String): Boolean {
+        return try {
+            if (storedHash.isBlank() || saltHex.isBlank()) return false
+            if (storedHash.startsWith(PBKDF2_PREFIX)) {
+                val expectedHex = storedHash.removePrefix(PBKDF2_PREFIX)
+                val (_, actualPrefixed) = hashPinPbkdf2(pin.copyOf(), saltHex)
+                val actualHex = actualPrefixed.removePrefix(PBKDF2_PREFIX)
+                java.security.MessageDigest.isEqual(
+                    actualHex.toByteArray(Charsets.UTF_8),
+                    expectedHex.toByteArray(Charsets.UTF_8)
+                )
+            } else {
+                val legacyInput = "$saltHex:${String(pin)}".toByteArray(Charsets.UTF_8)
+                val legacyExpected = Formatters.sha256Bytes(legacyInput)
+                legacyInput.fill(0)
+                java.security.MessageDigest.isEqual(
+                    legacyExpected.toByteArray(Charsets.UTF_8),
+                    storedHash.toByteArray(Charsets.UTF_8)
+                )
+            }
+        } finally {
+            pin.fill('\u0000')
+        }
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim()
+        if (clean.length % 2 != 0) return ByteArray(16)
+        return ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+    }
 }
 
 class SettingsRepository(private val context: Context) {
@@ -180,6 +236,7 @@ class SettingsRepository(private val context: Context) {
         val PER_APP_BACKUP_CONFIGS_JSON = stringPreferencesKey("per_app_backup_configs_json")
         val NETWORK_MODE = stringPreferencesKey("network_mode")
         val LOW_DATA_MODE = booleanPreferencesKey("low_data_mode")
+        val AUTO_PIN_FAVORITES_OFFLINE = booleanPreferencesKey("auto_pin_favorites_offline")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -280,7 +337,8 @@ class SettingsRepository(private val context: Context) {
             appDataTargetsJson = prefs[Keys.APP_DATA_TARGETS_JSON] ?: "[]",
             perAppBackupConfigsJson = prefs[Keys.PER_APP_BACKUP_CONFIGS_JSON] ?: "{}",
             networkMode = netMode,
-            lowDataMode = prefs[Keys.LOW_DATA_MODE] ?: false
+            lowDataMode = prefs[Keys.LOW_DATA_MODE] ?: false,
+            autoPinFavoritesOffline = prefs[Keys.AUTO_PIN_FAVORITES_OFFLINE] ?: true
         )
     }
 
@@ -305,10 +363,9 @@ class SettingsRepository(private val context: Context) {
     suspend fun setAppLockEnabled(enabled: Boolean) { context.dataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled } }
 
     suspend fun setAppLockPin(pin: String) {
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-        val hash = Formatters.sha256Bytes("$salt:$pin".toByteArray())
+        val (saltHex, hash) = PinCryptoHelper.hashPinPbkdf2(pin.toCharArray())
         context.dataStore.edit {
-            it[Keys.APP_LOCK_PIN_SALT] = salt
+            it[Keys.APP_LOCK_PIN_SALT] = saltHex
             it[Keys.APP_LOCK_PIN_HASH] = hash
             it[Keys.APP_LOCK_ENABLED] = true
         }
@@ -316,8 +373,11 @@ class SettingsRepository(private val context: Context) {
 
     fun verifyPin(settings: AppSettings, pin: String): Boolean {
         if (!settings.hasPinConfigured) return true
-        val expected = Formatters.sha256Bytes("${settings.appLockPinSalt}:$pin".toByteArray())
-        return expected == settings.appLockPinHash
+        return PinCryptoHelper.verifyPin(
+            pin = pin.toCharArray(),
+            saltHex = settings.appLockPinSalt,
+            storedHash = settings.appLockPinHash
+        )
     }
 
     suspend fun setDeviceName(name: String) {
@@ -495,6 +555,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLowDataMode(enabled: Boolean) {
         context.dataStore.edit { it[Keys.LOW_DATA_MODE] = enabled }
+    }
+
+    suspend fun setAutoPinFavoritesOffline(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_PIN_FAVORITES_OFFLINE] = enabled }
     }
 
     suspend fun saveBackupPasswordVerifier(password: CharArray, sealedSchedulePass: String = "") {

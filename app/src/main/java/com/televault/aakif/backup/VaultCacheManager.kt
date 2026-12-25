@@ -72,4 +72,24 @@ object VaultCacheManager {
             runCatching { f.delete() }
         }
     }
+
+    fun getOfflineDir(context: Context): File = File(context.filesDir, "offline_vault").apply { mkdirs() }
+
+    fun offlinePinnedBytes(context: Context): Long = dirSize(getOfflineDir(context))
+
+    /**
+     * Evaluates whether a Favorite item of [entrySizeBytes] fits inside the smart offline cache cap
+     * ([maxBudgetBytes]), reserving at most 40% of the cap for any single file so one giant video
+     * cannot evict all other pinned Favorites.
+     */
+    fun canAutoPinWithinCap(
+        entrySizeBytes: Long,
+        currentPinnedBytes: Long,
+        maxBudgetBytes: Long
+    ): Boolean {
+        if (entrySizeBytes <= 0L || maxBudgetBytes <= 0L) return false
+        val maxSingleFileBytes = (maxBudgetBytes * 0.40).toLong().coerceAtLeast(16L * 1024L * 1024L)
+        if (entrySizeBytes > maxSingleFileBytes) return false
+        return (currentPinnedBytes + entrySizeBytes) <= maxBudgetBytes
+    }
 }

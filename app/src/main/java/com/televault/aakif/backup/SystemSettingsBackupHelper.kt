@@ -84,9 +84,58 @@ data class SettingsRestoreDetail(
     val restored: List<String>,
     val unchanged: List<String> = emptyList(),
     val skippedPermissions: List<String>,
-    val unsupportedOrReadOnly: List<String>
+    val unsupportedOrReadOnly: List<String>,
+    val rolledBack: Boolean = false
 ) {
     val skippedCount: Int get() = skippedPermissions.size + unsupportedOrReadOnly.size
+}
+
+data class SettingRollbackMutation(
+    val namespace: String,
+    val key: String,
+    val previousValue: String?
+)
+
+/**
+ * Records original device settings prior to mutation so partial failures can automatically revert
+ * every modified key or audio stream volume in reverse order.
+ */
+class SettingsRollbackTracker {
+    private val keyMutations = mutableListOf<SettingRollbackMutation>()
+    private val audioMutations = mutableListOf<Pair<Int, Int>>()
+
+    fun recordSettingBeforeWrite(namespace: String, key: String, previousValue: String?) {
+        if (keyMutations.none { it.namespace == namespace && it.key == key }) {
+            keyMutations += SettingRollbackMutation(namespace, key, previousValue)
+        }
+    }
+
+    fun recordAudioBeforeWrite(stream: Int, previousVolume: Int) {
+        if (audioMutations.none { it.first == stream }) {
+            audioMutations += stream to previousVolume
+        }
+    }
+
+    fun rollback(
+        applySetting: (namespace: String, key: String, value: String) -> Boolean,
+        applyVolume: (stream: Int, volume: Int) -> Unit
+    ): Int {
+        var reverted = 0
+        for (entry in keyMutations.asReversed()) {
+            val prev = entry.previousValue ?: continue
+            if (runCatching { applySetting(entry.namespace, entry.key, prev) }.getOrDefault(false)) {
+                reverted++
+            }
+        }
+        for ((stream, vol) in audioMutations.asReversed()) {
+            if (runCatching { applyVolume(stream, vol) }.isSuccess) {
+                reverted++
+            }
+        }
+        return reverted
+    }
+
+    fun mutationCount(): Int = keyMutations.size + audioMutations.size
 }
 
 object SystemSettingsBackupHelper {
@@ -268,114 +317,152 @@ object SystemSettingsBackupHelper {
             restoreAccessibilityHint = CloudBackupCategory.ACCESSIBILITY in selectedCategories
         )
 
-        if (effectiveSelection.restoreDisplay) {
-            if (!canWriteSystem && !canUsePrivileged) {
-                skippedPerms += "Display settings (grant 'Modify System Settings' or start Shizuku/ADB)"
-            } else {
-                applyIntSystemSetting(cr, Settings.System.SCREEN_OFF_TIMEOUT, snapshot.screenTimeoutMs, "Screen timeout", accessMode, restored, unchanged, skippedSafeOrReadOnly)
-                applyIntSystemSetting(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, snapshot.brightnessMode, "Adaptive brightness mode", accessMode, restored, unchanged, skippedSafeOrReadOnly)
-                applyIntSystemSetting(cr, Settings.System.SCREEN_BRIGHTNESS, snapshot.brightnessValue, "Screen brightness level", accessMode, restored, unchanged, skippedSafeOrReadOnly)
-                applyIntSystemSetting(cr, Settings.System.ACCELEROMETER_ROTATION, snapshot.autoRotate, "Auto-rotate preference", accessMode, restored, unchanged, skippedSafeOrReadOnly)
-                snapshot.fontScale?.let { target ->
-                    val current = runCatching { Settings.System.getFloat(cr, Settings.System.FONT_SCALE) }.getOrNull()
-                    if (current != null && kotlin.math.abs(current - target) < 0.01f) {
-                        unchanged += "System font scale (${target}x)"
-                    } else if (canWriteSystem && runCatching { Settings.System.putFloat(cr, Settings.System.FONT_SCALE, target) }.getOrDefault(false)) {
-                        restored += "System font scale (${target}x)"
-                    } else if (canUsePrivileged && putSettingViaShell("system", Settings.System.FONT_SCALE, target.toString(), accessMode)) {
-                        restored += "System font scale (${target}x)"
-                    } else {
-                        skippedSafeOrReadOnly += "System font scale blocked by OEM policy"
-                    }
-                }
-                snapshot.uiNightMode?.let { mode ->
-                    if (canUsePrivileged) {
-                        val current = runCatching { Settings.Secure.getInt(cr, "ui_night_mode") }.getOrNull()
-                        if (current == mode) {
-                            unchanged += "Dark mode preference"
-                        } else if (putSettingViaShell("secure", "ui_night_mode", mode.toString(), accessMode)) {
-                            restored += "Dark mode preference"
-                        } else {
-                            skippedSafeOrReadOnly += "Dark mode (requires Shizuku/ADB write secure permission)"
-                        }
-                    } else {
-                        skippedPerms += "Dark mode preference (requires Shizuku / ADB)"
-                    }
-                }
-                snapshot.hapticFeedbackEnabled?.let {
-                    applyIntSystemSetting(cr, Settings.System.HAPTIC_FEEDBACK_ENABLED, it, "Haptic feedback", accessMode, restored, unchanged, skippedSafeOrReadOnly)
-                }
-            }
-        }
+        val rollbackTracker = SettingsRollbackTracker()
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
-        if (effectiveSelection.restoreSoundAndVibration) {
-            val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (audio != null) {
-                applyVolume(audio, AudioManager.STREAM_MUSIC, snapshot.volumeMedia, "Media volume", restored, unchanged, skippedPerms)
-                applyVolume(audio, AudioManager.STREAM_ALARM, snapshot.volumeAlarm, "Alarm volume", restored, unchanged, skippedPerms)
-                applyVolume(audio, AudioManager.STREAM_RING, snapshot.volumeRing, "Ring volume", restored, unchanged, skippedPerms)
-                applyVolume(audio, AudioManager.STREAM_NOTIFICATION, snapshot.volumeNotification, "Notification volume", restored, unchanged, skippedPerms)
-            }
-            if (canWriteSystem || canUsePrivileged) {
-                applyIntSystemSetting(cr, Settings.System.SOUND_EFFECTS_ENABLED, snapshot.soundEffectsEnabled, "Touch sound effects", accessMode, restored, unchanged, skippedSafeOrReadOnly)
-                applyIntSystemSetting(cr, Settings.System.DTMF_TONE_WHEN_DIALING, snapshot.dtmfToneEnabled, "Dial pad tones", accessMode, restored, unchanged, skippedSafeOrReadOnly)
-            }
-        }
-
-        if (effectiveSelection.restoreSystemTable && snapshot.systemTable.isNotEmpty() && canUsePrivileged) {
-            var appliedCount = 0
-            var unchangedCount = 0
-            var deniedCount = 0
-            val alreadyHandled = setOf(
-                Settings.System.SCREEN_OFF_TIMEOUT,
-                Settings.System.SCREEN_BRIGHTNESS_MODE,
-                Settings.System.SCREEN_BRIGHTNESS,
-                Settings.System.ACCELEROMETER_ROTATION,
-                Settings.System.FONT_SCALE,
-                Settings.System.HAPTIC_FEEDBACK_ENABLED,
-                Settings.System.SOUND_EFFECTS_ENABLED,
-                Settings.System.DTMF_TONE_WHEN_DIALING
-            )
-            snapshot.systemTable.forEach { (key, value) ->
-                if (key in alreadyHandled) return@forEach
-                if (isKeyDenylisted(key)) {
-                    deniedCount++
-                    return@forEach
-                }
-                val current = runCatching { Settings.System.getString(cr, key) }.getOrNull()
-                if (current == value) {
-                    unchangedCount++
-                } else if (putSettingViaShell("system", key, value, accessMode)) {
-                    appliedCount++
+        try {
+            if (effectiveSelection.restoreDisplay) {
+                if (!canWriteSystem && !canUsePrivileged) {
+                    skippedPerms += "Display settings (grant 'Modify System Settings' or start Shizuku/ADB)"
                 } else {
-                    deniedCount++
+                    applyIntSystemSetting(cr, Settings.System.SCREEN_OFF_TIMEOUT, snapshot.screenTimeoutMs, "Screen timeout", accessMode, restored, unchanged, skippedSafeOrReadOnly, rollbackTracker)
+                    applyIntSystemSetting(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, snapshot.brightnessMode, "Adaptive brightness mode", accessMode, restored, unchanged, skippedSafeOrReadOnly, rollbackTracker)
+                    applyIntSystemSetting(cr, Settings.System.SCREEN_BRIGHTNESS, snapshot.brightnessValue, "Screen brightness level", accessMode, restored, unchanged, skippedSafeOrReadOnly, rollbackTracker)
+                    applyIntSystemSetting(cr, Settings.System.ACCELEROMETER_ROTATION, snapshot.autoRotate, "Auto-rotate preference", accessMode, restored, unchanged, skippedSafeOrReadOnly, rollbackTracker)
+                    snapshot.fontScale?.let { target ->
+                        val current = runCatching { Settings.System.getFloat(cr, Settings.System.FONT_SCALE) }.getOrNull()
+                        if (current != null && kotlin.math.abs(current - target) < 0.01f) {
+                            unchanged += "System font scale (${target}x)"
+                        } else {
+                            rollbackTracker.recordSettingBeforeWrite("system", Settings.System.FONT_SCALE, current?.toString())
+                            if (canWriteSystem && runCatching { Settings.System.putFloat(cr, Settings.System.FONT_SCALE, target) }.getOrDefault(false)) {
+                                restored += "System font scale (${target}x)"
+                            } else if (canUsePrivileged && putSettingViaShell("system", Settings.System.FONT_SCALE, target.toString(), accessMode)) {
+                                restored += "System font scale (${target}x)"
+                            } else {
+                                skippedSafeOrReadOnly += "System font scale blocked by OEM policy"
+                            }
+                        }
+                    }
+                    snapshot.uiNightMode?.let { mode ->
+                        if (canUsePrivileged) {
+                            val current = runCatching { Settings.Secure.getInt(cr, "ui_night_mode") }.getOrNull()
+                            if (current == mode) {
+                                unchanged += "Dark mode preference"
+                            } else {
+                                rollbackTracker.recordSettingBeforeWrite("secure", "ui_night_mode", current?.toString())
+                                if (putSettingViaShell("secure", "ui_night_mode", mode.toString(), accessMode)) {
+                                    restored += "Dark mode preference"
+                                } else {
+                                    skippedSafeOrReadOnly += "Dark mode (requires Shizuku/ADB write secure permission)"
+                                }
+                            }
+                        } else {
+                            skippedPerms += "Dark mode preference (requires Shizuku / ADB)"
+                        }
+                    }
+                    snapshot.hapticFeedbackEnabled?.let {
+                        applyIntSystemSetting(cr, Settings.System.HAPTIC_FEEDBACK_ENABLED, it, "Haptic feedback", accessMode, restored, unchanged, skippedSafeOrReadOnly, rollbackTracker)
+                    }
                 }
             }
-            if (appliedCount > 0) restored += "System table ($appliedCount key(s) applied)"
-            if (unchangedCount > 0) unchanged += "System table ($unchangedCount key(s) unchanged)"
-            if (deniedCount > 0) skippedSafeOrReadOnly += "System table ($deniedCount key(s) skipped by safety denylist or OEM lock)"
-        }
 
-        if (effectiveSelection.restoreSecureGlobalSafe && canUsePrivileged) {
-            applyShellNamespaceTable("secure", snapshot.secureTable, cr, accessMode, restored, unchanged, skippedSafeOrReadOnly)
-            applyShellNamespaceTable("global", snapshot.globalTable, cr, accessMode, restored, unchanged, skippedSafeOrReadOnly)
-        } else if (effectiveSelection.restoreSecureGlobalSafe && !canUsePrivileged) {
-            skippedPerms += "Secure & Global settings require Shizuku/ADB or Root mode"
-        }
+            if (effectiveSelection.restoreSoundAndVibration) {
+                if (audioManager != null) {
+                    applyVolume(audioManager, AudioManager.STREAM_MUSIC, snapshot.volumeMedia, "Media volume", restored, unchanged, skippedPerms, rollbackTracker)
+                    applyVolume(audioManager, AudioManager.STREAM_ALARM, snapshot.volumeAlarm, "Alarm volume", restored, unchanged, skippedPerms, rollbackTracker)
+                    applyVolume(audioManager, AudioManager.STREAM_RING, snapshot.volumeRing, "Ring volume", restored, unchanged, skippedPerms, rollbackTracker)
+                    applyVolume(audioManager, AudioManager.STREAM_NOTIFICATION, snapshot.volumeNotification, "Notification volume", restored, unchanged, skippedPerms, rollbackTracker)
+                }
+                if (canWriteSystem || canUsePrivileged) {
+                    applyIntSystemSetting(cr, Settings.System.SOUND_EFFECTS_ENABLED, snapshot.soundEffectsEnabled, "Touch sound effects", accessMode, restored, unchanged, skippedSafeOrReadOnly, rollbackTracker)
+                    applyIntSystemSetting(cr, Settings.System.DTMF_TONE_WHEN_DIALING, snapshot.dtmfToneEnabled, "Dial pad tones", accessMode, restored, unchanged, skippedSafeOrReadOnly, rollbackTracker)
+                }
+            }
 
-        if (CloudBackupCategory.LANGUAGE_REGION in selectedCategories) {
-            skippedSafeOrReadOnly += "Locale (${snapshot.primaryLocaleTag}) & Timezone (${snapshot.timeZoneId}) stored as reference"
-        }
-        if (effectiveSelection.restoreAccessibilityHint && snapshot.accessibilityServiceIds.isNotEmpty()) {
-            skippedSafeOrReadOnly += "Accessibility services (${snapshot.accessibilityServiceIds.size} saved) kept read-only for OS security"
-        }
+            if (effectiveSelection.restoreSystemTable && snapshot.systemTable.isNotEmpty() && canUsePrivileged) {
+                var appliedCount = 0
+                var unchangedCount = 0
+                var deniedCount = 0
+                val alreadyHandled = setOf(
+                    Settings.System.SCREEN_OFF_TIMEOUT,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS,
+                    Settings.System.ACCELEROMETER_ROTATION,
+                    Settings.System.FONT_SCALE,
+                    Settings.System.HAPTIC_FEEDBACK_ENABLED,
+                    Settings.System.SOUND_EFFECTS_ENABLED,
+                    Settings.System.DTMF_TONE_WHEN_DIALING
+                )
+                snapshot.systemTable.forEach { (key, value) ->
+                    if (key in alreadyHandled) return@forEach
+                    if (isKeyDenylisted(key)) {
+                        deniedCount++
+                        return@forEach
+                    }
+                    val current = runCatching { Settings.System.getString(cr, key) }.getOrNull()
+                    if (current == value) {
+                        unchangedCount++
+                    } else {
+                        rollbackTracker.recordSettingBeforeWrite("system", key, current)
+                        if (putSettingViaShell("system", key, value, accessMode)) {
+                            appliedCount++
+                        } else {
+                            deniedCount++
+                        }
+                    }
+                }
+                if (appliedCount > 0) restored += "System table ($appliedCount key(s) applied)"
+                if (unchangedCount > 0) unchanged += "System table ($unchangedCount key(s) unchanged)"
+                if (deniedCount > 0) skippedSafeOrReadOnly += "System table ($deniedCount key(s) skipped by safety denylist or OEM lock)"
+            }
 
-        return SettingsRestoreDetail(
-            restored = restored,
-            unchanged = unchanged,
-            skippedPermissions = skippedPerms,
-            unsupportedOrReadOnly = skippedSafeOrReadOnly
-        )
+            if (effectiveSelection.restoreSecureGlobalSafe && canUsePrivileged) {
+                applyShellNamespaceTable("secure", snapshot.secureTable, cr, accessMode, restored, unchanged, skippedSafeOrReadOnly, rollbackTracker)
+                applyShellNamespaceTable("global", snapshot.globalTable, cr, accessMode, restored, unchanged, skippedSafeOrReadOnly, rollbackTracker)
+            } else if (effectiveSelection.restoreSecureGlobalSafe && !canUsePrivileged) {
+                skippedPerms += "Secure & Global settings require Shizuku/ADB or Root mode"
+            }
+
+            if (CloudBackupCategory.LANGUAGE_REGION in selectedCategories) {
+                skippedSafeOrReadOnly += "Locale (${snapshot.primaryLocaleTag}) & Timezone (${snapshot.timeZoneId}) stored as reference"
+            }
+            if (effectiveSelection.restoreAccessibilityHint && snapshot.accessibilityServiceIds.isNotEmpty()) {
+                skippedSafeOrReadOnly += "Accessibility services (${snapshot.accessibilityServiceIds.size} saved) kept read-only for OS security"
+            }
+
+            DiagnosticLogBuffer.recordInfo("RESTORE", "SETTINGS_OK", "Applied ${restored.size} setting group(s)")
+            return SettingsRestoreDetail(
+                restored = restored,
+                unchanged = unchanged,
+                skippedPermissions = skippedPerms,
+                unsupportedOrReadOnly = skippedSafeOrReadOnly,
+                rolledBack = false
+            )
+        } catch (err: Throwable) {
+            val reverted = rollbackTracker.rollback(
+                applySetting = { ns, k, v ->
+                    when (ns) {
+                        "system" -> {
+                            runCatching { Settings.System.putString(cr, k, v) }.getOrDefault(false) ||
+                                (canUsePrivileged && putSettingViaShell("system", k, v, accessMode))
+                        }
+                        else -> canUsePrivileged && putSettingViaShell(ns, k, v, accessMode)
+                    }
+                },
+                applyVolume = { stream, vol ->
+                    audioManager?.setStreamVolume(stream, vol, 0)
+                }
+            )
+            DiagnosticLogBuffer.recordError("RESTORE", "SETTINGS_ROLLBACK", "Settings restore aborted; reverted $reverted key(s)")
+            return SettingsRestoreDetail(
+                restored = emptyList(),
+                unchanged = unchanged,
+                skippedPermissions = skippedPerms,
+                unsupportedOrReadOnly = skippedSafeOrReadOnly + "Settings restore aborted and automatically rolled back ($reverted item(s) restored to pre-restore state): ${err.message}",
+                rolledBack = true
+            )
+        }
     }
 
     private fun applyShellNamespaceTable(
@@ -385,7 +472,8 @@ object SystemSettingsBackupHelper {
         accessMode: BackupAccessMode,
         restored: MutableList<String>,
         unchanged: MutableList<String>,
-        skipped: MutableList<String>
+        skipped: MutableList<String>,
+        rollbackTracker: SettingsRollbackTracker? = null
     ) {
         if (table.isEmpty()) return
         var applied = 0
@@ -405,10 +493,13 @@ object SystemSettingsBackupHelper {
             }.getOrNull()
             if (current == value) {
                 same++
-            } else if (putSettingViaShell(namespace, key, value, accessMode)) {
-                applied++
             } else {
-                blocked++
+                rollbackTracker?.recordSettingBeforeWrite(namespace, key, current)
+                if (putSettingViaShell(namespace, key, value, accessMode)) {
+                    applied++
+                } else {
+                    blocked++
+                }
             }
         }
         val label = namespace.replaceFirstChar { it.uppercase() }
@@ -425,7 +516,8 @@ object SystemSettingsBackupHelper {
         accessMode: BackupAccessMode,
         restored: MutableList<String>,
         unchanged: MutableList<String>,
-        skipped: MutableList<String>
+        skipped: MutableList<String>,
+        rollbackTracker: SettingsRollbackTracker? = null
     ) {
         value ?: return
         val current = readIntSetting(cr, key)
@@ -433,6 +525,7 @@ object SystemSettingsBackupHelper {
             unchanged += label
             return
         }
+        rollbackTracker?.recordSettingBeforeWrite("system", key, current?.toString())
         val ok = runCatching { Settings.System.putInt(cr, key, value) }.getOrDefault(false) ||
             ((accessMode == BackupAccessMode.ROOT || accessMode == BackupAccessMode.SHIZUKU) &&
                 putSettingViaShell("system", key, value.toString(), accessMode))
@@ -446,7 +539,8 @@ object SystemSettingsBackupHelper {
         label: String,
         restored: MutableList<String>,
         unchanged: MutableList<String>,
-        skippedPerms: MutableList<String>
+        skippedPerms: MutableList<String>,
+        rollbackTracker: SettingsRollbackTracker? = null
     ) {
         target ?: return
         runCatching {
@@ -455,6 +549,7 @@ object SystemSettingsBackupHelper {
             if (current == clamped) {
                 unchanged += label
             } else {
+                rollbackTracker?.recordAudioBeforeWrite(stream, current)
                 audio.setStreamVolume(stream, clamped, 0)
                 restored += label
             }

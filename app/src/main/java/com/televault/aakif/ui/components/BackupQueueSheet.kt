@@ -22,10 +22,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SettingsBackupRestore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -36,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,9 +59,14 @@ fun BackupQueueBottomSheet(
     onRetryAll: () -> Unit,
     onRetryRun: (CloudBackupRunEntity) -> Unit,
     onDismissRun: (CloudBackupRunEntity) -> Unit,
+    onRestoreRun: (CloudBackupRunEntity) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    val attentionRuns = backupRuns.filter { it.status == "FAILED" || it.status == "PAUSED" || it.status == "IN_PROGRESS" }
+    val activeId = cloudProgress.backupId
+    val attentionRuns = backupRuns.filter {
+        (it.status == "FAILED" || it.status == "PAUSED" || it.status == "IN_PROGRESS") &&
+            (!cloudProgress.isRunning || it.backupId != activeId)
+    }
     val completedRuns = backupRuns.filter { it.status == "COMPLETED" }.take(6)
 
     ModalBottomSheet(
@@ -79,16 +87,18 @@ fun BackupQueueBottomSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Backup Queue",
+                        text = "Backup Queue & Restore",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = when {
+                            cloudProgress.isRunning && cloudProgress.isPaused ->
+                                "Paused • Tap Resume to continue"
                             cloudProgress.isRunning && cloudProgress.etaSeconds > 0L ->
                                 "Uploading • ETA ${Formatters.formatEta(cloudProgress.etaSeconds)}"
                             cloudProgress.isRunning -> "Transfer in progress"
-                            attentionRuns.isNotEmpty() -> "${attentionRuns.size} item(s) need attention"
+                            attentionRuns.isNotEmpty() -> "${attentionRuns.size} item(s) paused or need retry"
                             else -> "All backups up to date"
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -136,12 +146,12 @@ fun BackupQueueBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp)
+                        .heightIn(max = 380.dp)
                 ) {
                     if (attentionRuns.isNotEmpty()) {
                         item(key = "hdr_attention") {
                             Text(
-                                text = "Needs Retry",
+                                text = "Paused & Needs Retry",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -150,61 +160,81 @@ fun BackupQueueBottomSheet(
                         items(attentionRuns, key = { "att_${it.backupId}" }) { run ->
                             val isFailed = run.status == "FAILED"
                             val tint = if (isFailed) MaterialTheme.colorScheme.error else AmberBadge
+                            val totalParts = run.totalPartsCount.coerceAtLeast(1)
+                            val partFraction = (run.uploadedPartsCount.toFloat() / totalParts.toFloat()).coerceIn(0f, 1f)
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = tint.copy(alpha = 0.1f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 10.dp)
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(tint.copy(alpha = 0.18f))
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isFailed) Icons.Rounded.ErrorOutline else Icons.Rounded.PauseCircleOutline,
+                                                contentDescription = null,
+                                                tint = tint,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = run.originalFileName.ifBlank { run.backupId },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = run.errorMessage?.takeIf { it.isNotBlank() }
+                                                    ?: "${run.uploadedPartsCount}/$totalParts parts uploaded • ${Formatters.formatBytes(run.plainSizeBytes)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { onRetryRun(run) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("queue_retry_run_${run.backupId}")
+                                        ) {
+                                            Text(
+                                                text = if (isFailed) "Retry" else "Resume",
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        IconButton(onClick = { onDismissRun(run) }) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Remove from queue",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { partFraction },
+                                        color = tint,
+                                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        strokeCap = StrokeCap.Round,
                                         modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(tint.copy(alpha = 0.18f))
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isFailed) Icons.Rounded.ErrorOutline else Icons.Rounded.PauseCircleOutline,
-                                            contentDescription = null,
-                                            tint = tint,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = run.originalFileName.ifBlank { run.backupId },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = run.errorMessage?.takeIf { it.isNotBlank() }
-                                                ?: "${run.uploadedPartsCount}/${run.totalPartsCount.coerceAtLeast(1)} parts uploaded • ${Formatters.formatBytes(run.plainSizeBytes)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = { onRetryRun(run) },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Text("Retry", fontWeight = FontWeight.Bold)
-                                    }
-                                    IconButton(onClick = { onDismissRun(run) }) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = "Remove from queue",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                                            .fillMaxWidth()
+                                            .padding(end = 8.dp)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                    )
                                 }
                             }
                         }
@@ -228,7 +258,7 @@ fun BackupQueueBottomSheet(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.CheckCircle,
@@ -250,6 +280,20 @@ fun BackupQueueBottomSheet(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                    }
+                                    TextButton(
+                                        onClick = { onRestoreRun(run) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("queue_restore_run_${run.backupId}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.SettingsBackupRestore,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Restore", fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }

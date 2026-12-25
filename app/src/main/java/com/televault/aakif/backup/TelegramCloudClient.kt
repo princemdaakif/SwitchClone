@@ -175,12 +175,22 @@ class TelegramCloudClient {
         encodeDefaults = true
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
-        .writeTimeout(300, TimeUnit.SECONDS)
+    private val apiClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val circuitBreaker = TelegramCircuitBreakerRegistry.shared
 
     private val inFlightRemoteBackups =
         ConcurrentHashMap<String, CompletableDeferred<Result<List<TelegramRemoteBackupSummary>>>>()
@@ -216,14 +226,20 @@ class TelegramCloudClient {
                 return@withContext Result.success(TelegramCapabilitiesResponse())
             }
             runCatching {
+                circuitBreaker.ensureCanExecute()
                 val base = validateBackendUrl(backendBaseUrl).getOrThrow()
                 val req = Request.Builder().url("$base/api/telegram/capabilities").get().build()
-                client.newCall(req).execute().use { resp ->
+                apiClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use TelegramCapabilitiesResponse()
                     val text = resp.body?.string().orEmpty()
-                    runCatching { json.decodeFromString<TelegramCapabilitiesResponse>(text) }
+                    val parsed = runCatching { json.decodeFromString<TelegramCapabilitiesResponse>(text) }
                         .getOrDefault(TelegramCapabilitiesResponse())
+                    circuitBreaker.recordSuccess()
+                    parsed
                 }
+            }.onFailure { err ->
+                circuitBreaker.recordFailure(err)
+                DiagnosticLogBuffer.recordWarn("NET", "CAPABILITIES_ERR", err.message ?: "Capabilities fetch failed")
             }
         }
 
@@ -244,28 +260,34 @@ class TelegramCloudClient {
                 apiHash = apiHash
             )
         }
-        runCatching {
-            val base = validateBackendUrl(backendBaseUrl).getOrThrow()
-            val payload = SendCodePayload(
-                phoneNumber = phoneNumber.trim(),
-                deviceName = deviceName,
-                apiId = apiId,
-                apiHash = apiHash.trim()
-            )
-            val req = Request.Builder()
-                .url("$base/api/telegram/auth/send-code")
-                .post(json.encodeToString(payload).toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                val parsed = runCatching { json.decodeFromString<TelegramMtprotoSendCodeResponse>(text) }.getOrNull()
-                if (!resp.isSuccessful || parsed?.ok != true) {
-                    error(parsed?.error?.ifBlank { null } ?: "Failed to send OTP code (${resp.code})")
+            runCatching {
+                circuitBreaker.ensureCanExecute()
+                val base = validateBackendUrl(backendBaseUrl).getOrThrow()
+                val payload = SendCodePayload(
+                    phoneNumber = phoneNumber.trim(),
+                    deviceName = deviceName,
+                    apiId = apiId,
+                    apiHash = apiHash.trim()
+                )
+                val req = Request.Builder()
+                    .url("$base/api/telegram/auth/send-code")
+                    .post(json.encodeToString(payload).toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                apiClient.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    val parsed = runCatching { json.decodeFromString<TelegramMtprotoSendCodeResponse>(text) }.getOrNull()
+                    if (!resp.isSuccessful || parsed?.ok != true) {
+                        error(parsed?.error?.ifBlank { null } ?: "Failed to send OTP code (${resp.code})")
+                    }
+                    circuitBreaker.recordSuccess()
+                    DiagnosticLogBuffer.recordInfo("AUTH", "SEND_CODE_OK", "Verification code requested")
+                    parsed
                 }
-                parsed
+            }.onFailure { err ->
+                circuitBreaker.recordFailure(err)
+                DiagnosticLogBuffer.recordWarn("AUTH", "SEND_CODE_ERR", err.message ?: "Send code failed")
             }
         }
-    }
 
     /**
      * Step 2 of Official Telegram MTProto User Login: Verify OTP Code.
@@ -281,6 +303,7 @@ class TelegramCloudClient {
         }
         try {
             runCatching {
+                circuitBreaker.ensureCanExecute()
                 val base = validateBackendUrl(backendBaseUrl).getOrThrow()
                 val bodyJson = buildString {
                     append("""{"authAttemptId":""")
@@ -295,14 +318,19 @@ class TelegramCloudClient {
                     .url("$base/api/telegram/auth/verify-code")
                     .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
-                client.newCall(req).execute().use { resp ->
+                apiClient.newCall(req).execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
                     val parsed = runCatching { json.decodeFromString<TelegramMtprotoVerifyResponse>(text) }.getOrNull()
                     if (!resp.isSuccessful || parsed?.ok != true) {
                         error(parsed?.error?.ifBlank { null } ?: "OTP verification failed (${resp.code})")
                     }
+                    circuitBreaker.recordSuccess()
+                    DiagnosticLogBuffer.recordInfo("AUTH", "VERIFY_OTP_OK", "OTP verification completed")
                     parsed
                 }
+            }.onFailure { err ->
+                circuitBreaker.recordFailure(err)
+                DiagnosticLogBuffer.recordWarn("AUTH", "VERIFY_OTP_ERR", err.message ?: "OTP verification failed")
             }
         } finally {
             otpCode.fill('\u0000')
@@ -323,20 +351,26 @@ class TelegramCloudClient {
         }
         try {
             runCatching {
+                circuitBreaker.ensureCanExecute()
                 val base = validateBackendUrl(backendBaseUrl).getOrThrow()
                 val bodyJson = """{"authAttemptId":${json.encodeToString(authAttemptId)},"password":${json.encodeToString(String(password2fa))}}"""
                 val req = Request.Builder()
                     .url("$base/api/telegram/auth/verify-2fa")
                     .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
-                client.newCall(req).execute().use { resp ->
+                apiClient.newCall(req).execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
                     val parsed = runCatching { json.decodeFromString<TelegramMtprotoVerifyResponse>(text) }.getOrNull()
                     if (!resp.isSuccessful || parsed?.ok != true) {
                         error(parsed?.error?.ifBlank { null } ?: "2FA verification failed (${resp.code})")
                     }
+                    circuitBreaker.recordSuccess()
+                    DiagnosticLogBuffer.recordInfo("AUTH", "VERIFY_2FA_OK", "2FA verification completed")
                     parsed
                 }
+            }.onFailure { err ->
+                circuitBreaker.recordFailure(err)
+                DiagnosticLogBuffer.recordWarn("AUTH", "VERIFY_2FA_ERR", err.message ?: "2FA verification failed")
             }
         } finally {
             password2fa.fill('\u0000')
@@ -358,7 +392,7 @@ class TelegramCloudClient {
                     .header("Authorization", "Bearer $sessionToken")
                     .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
-                client.newCall(req).execute().use { resp ->
+                apiClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful && resp.code != 404) {
                         error("Logout failed (${resp.code})")
                     }
@@ -392,6 +426,7 @@ class TelegramCloudClient {
                 )
             } else {
                 runCatching {
+                    circuitBreaker.ensureCanExecute()
                     val base = validateBackendUrl(backendBaseUrl).getOrThrow()
                     val encBkp = java.net.URLEncoder.encode(backupId, "UTF-8")
                     val encCat = java.net.URLEncoder.encode(categoryId, "UTF-8")
@@ -400,13 +435,17 @@ class TelegramCloudClient {
                         .header("Authorization", "Bearer $sessionToken")
                         .get()
                         .build()
-                    client.newCall(req).execute().use { resp ->
+                    apiClient.newCall(req).execute().use { resp ->
                         val text = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
                             error("Saved Messages search failed (${resp.code})")
                         }
+                        circuitBreaker.recordSuccess()
                         json.decodeFromString<SavedMessagesSearchResponse>(text)
                     }
+                }.onFailure { err ->
+                    circuitBreaker.recordFailure(err)
+                    DiagnosticLogBuffer.recordWarn("SYNC", "SEARCH_ERR", err.message ?: "Saved Messages search failed")
                 }
             }
             deferred.complete(result)
@@ -469,6 +508,7 @@ class TelegramCloudClient {
                 }
 
                 try {
+                    circuitBreaker.ensureCanExecute()
                     val fileBody = ProgressFileRequestBody(file, "application/octet-stream") { written, total ->
                         onBytesSent(written, total)
                     }
@@ -493,10 +533,13 @@ class TelegramCloudClient {
                         if (!parsed.ok || parsed.fileId.isBlank()) {
                             throw IOException(parsed.error.ifBlank { "Telegram Saved Messages upload returned empty file_id" })
                         }
+                        circuitBreaker.recordSuccess()
                         return@runCatching parsed
                     }
                 } catch (e: Throwable) {
                     lastError = e
+                    circuitBreaker.recordFailure(e)
+                    DiagnosticLogBuffer.recordWarn("UPLOAD", "PART_RETRY", e.message ?: "Upload retry triggered")
                     val (_, cancelled) = shouldPauseOrCancel()
                     if (cancelled) throw e
                     if (attempt < maxAttempts) {
@@ -523,6 +566,7 @@ class TelegramCloudClient {
             )
         }
         runCatching {
+            circuitBreaker.ensureCanExecute()
             val base = validateBackendUrl(backendBaseUrl).getOrThrow()
             val payload = RegisterBackupMetadataPayload(
                 backupId = manifest.backupId,
@@ -551,11 +595,15 @@ class TelegramCloudClient {
                 .header("Authorization", "Bearer $sessionToken")
                 .post(json.encodeToString(payload).toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
-            client.newCall(req).execute().use { resp ->
+            apiClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     error("Failed to register Saved Messages backup index (${resp.code})")
                 }
+                circuitBreaker.recordSuccess()
             }
+        }.onFailure { err ->
+            circuitBreaker.recordFailure(err)
+            DiagnosticLogBuffer.recordWarn("SYNC", "REG_ERR", err.message ?: "Backup registration failed")
         }
     }
 
@@ -575,19 +623,24 @@ class TelegramCloudClient {
                 DirectTelegramMtprotoManager.listBackupsFromSavedMessages(sessionToken)
             } else {
                 runCatching {
+                    circuitBreaker.ensureCanExecute()
                     val base = validateBackendUrl(backendBaseUrl).getOrThrow()
                     val req = Request.Builder()
                         .url("$base/api/telegram/backups")
                         .header("Authorization", "Bearer $sessionToken")
                         .get()
                         .build()
-                    client.newCall(req).execute().use { resp ->
+                    apiClient.newCall(req).execute().use { resp ->
                         val text = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
                             error("Failed to fetch Saved Messages backups (${resp.code}): ${text.take(180)}")
                         }
+                        circuitBreaker.recordSuccess()
                         json.decodeFromString<TelegramListBackupsResponse>(text).backups
                     }
+                }.onFailure { err ->
+                    circuitBreaker.recordFailure(err)
+                    DiagnosticLogBuffer.recordWarn("SYNC", "FETCH_ERR", err.message ?: "Fetch backups failed")
                 }
             }
             deferred.complete(result)
@@ -763,6 +816,7 @@ class TelegramCloudClient {
             )
         }
         runCatching {
+            circuitBreaker.ensureCanExecute()
             val base = validateBackendUrl(backendBaseUrl).getOrThrow()
             val payload = """{"backupId":${json.encodeToString(backupId)},"messageIds":${json.encodeToString(messageIds)}}"""
             val req = Request.Builder()
@@ -770,12 +824,48 @@ class TelegramCloudClient {
                 .header("Authorization", "Bearer $sessionToken")
                 .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
-            client.newCall(req).execute().use { resp ->
+            apiClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     error("Saved Messages delete failed (${resp.code})")
                 }
+                circuitBreaker.recordSuccess()
             }
+        }.onFailure { err ->
+            circuitBreaker.recordFailure(err)
+            DiagnosticLogBuffer.recordWarn("SYNC", "DELETE_ERR", err.message ?: "Delete backup failed")
         }
+    }
+
+    suspend fun detectMasterIndexInSavedMessages(
+        backendBaseUrl: String,
+        sessionToken: String
+    ): Result<DetectedMasterIndexInfo?> = withContext(Dispatchers.IO) {
+        if (!isDirectOnDeviceMode(backendBaseUrl) || sessionToken.isBlank()) {
+            return@withContext Result.success(null)
+        }
+        DirectTelegramMtprotoManager.findMasterIndexInSavedMessages(sessionToken)
+    }
+
+    suspend fun uploadMasterIndex(
+        backendBaseUrl: String,
+        sessionToken: String,
+        indexFile: File,
+        deviceId: String,
+        entryCount: Int
+    ): Result<TelegramUploadPartResponse> = withContext(Dispatchers.IO) {
+        if (!isDirectOnDeviceMode(backendBaseUrl)) {
+            return@withContext Result.failure(IllegalStateException("Master index cloud sync requires Direct Telegram mode."))
+        }
+        val caption = SavedMessagesCaptionFormatter.formatMasterIndexCaption(
+            deviceId = deviceId,
+            totalEntries = entryCount,
+            fileSizeBytes = indexFile.length()
+        )
+        DirectTelegramMtprotoManager.uploadDocumentToSavedMessages(
+            sessionString = sessionToken,
+            file = indexFile,
+            captionText = caption
+        )
     }
 }
 

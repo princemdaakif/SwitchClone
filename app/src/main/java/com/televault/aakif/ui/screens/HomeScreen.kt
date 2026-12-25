@@ -65,6 +65,7 @@ import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.ui.components.BackupQueueBottomSheet
 import com.televault.aakif.ui.components.CloudLiveProgressBanner
 import com.televault.aakif.ui.components.GoogleSearchAvatarTopBar
+import com.televault.aakif.ui.components.HomeRecentShimmerSkeleton
 import com.televault.aakif.ui.theme.AmberBadge
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
@@ -126,6 +127,7 @@ fun HomeScreen(
     onRetryQueueClick: () -> Unit = {},
     onRetryRunClick: (CloudBackupRunEntity) -> Unit = {},
     onDismissRunClick: (CloudBackupRunEntity) -> Unit = {},
+    onRestoreRunClick: (CloudBackupRunEntity) -> Unit = {},
     onOpenPhotosClick: () -> Unit,
     onOpenVideosClick: () -> Unit = onOpenPhotosClick,
     onOpenDocumentsClick: () -> Unit = {},
@@ -135,7 +137,8 @@ fun HomeScreen(
     onOpenFileItem: (CloudVaultEntryEntity) -> Unit = {},
     onConnectTelegramClick: () -> Unit,
     onTogglePauseCloud: () -> Unit,
-    onCancelCloud: () -> Unit
+    onCancelCloud: () -> Unit,
+    isLoading: Boolean = false
 ) {
     var showBackupQueueSheet by remember { mutableStateOf(false) }
 
@@ -438,7 +441,11 @@ fun HomeScreen(
                     }
                 }
 
-                if (recentItems.isEmpty()) {
+                if (recentItems.isEmpty() && isLoading) {
+                    item(key = "home_loading_recent") {
+                        HomeRecentShimmerSkeleton(itemCount = 4)
+                    }
+                } else if (recentItems.isEmpty()) {
                     item(key = "home_empty_recent") {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
@@ -447,8 +454,8 @@ fun HomeScreen(
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(28.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(24.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Backup,
@@ -462,10 +469,34 @@ fun HomeScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Tap Back Up Now or browse Files to upload photos and documents.",
+                                    text = "Back up photos and files to access them anytime.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (searchQuery.isNotBlank()) {
+                                    Button(
+                                        onClick = { onSearchQueryChange("") },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_empty_cta_button")
+                                    ) {
+                                        Text("Clear Search", fontWeight = FontWeight.SemiBold)
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_empty_cta_button")
+                                    ) {
+                                        Text(
+                                            text = if (telegramLinked) "Back Up Now" else "Connect Telegram",
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -477,6 +508,7 @@ fun HomeScreen(
                             tonalElevation = 1.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(68.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable {
                                     when (item) {
@@ -487,7 +519,9 @@ fun HomeScreen(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -554,6 +588,10 @@ fun HomeScreen(
                 showBackupQueueSheet = false
             },
             onDismissRun = onDismissRunClick,
+            onRestoreRun = { run ->
+                showBackupQueueSheet = false
+                onRestoreRunClick(run)
+            },
             onDismiss = { showBackupQueueSheet = false }
         )
     }

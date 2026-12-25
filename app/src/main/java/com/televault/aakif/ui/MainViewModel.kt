@@ -24,6 +24,8 @@ import com.televault.aakif.backup.CloudBackupProgressState
 import com.televault.aakif.backup.CloudRestoreManager
 import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.backup.DailyPhotosBackupWorker
+import com.televault.aakif.backup.DetectedMasterIndexInfo
+import com.televault.aakif.backup.DiagnosticLogBuffer
 import com.televault.aakif.backup.DirectTelegramMtprotoManager
 import com.televault.aakif.backup.EncryptedVaultPrefs
 import com.televault.aakif.backup.ExtrasBackupSummary
@@ -50,6 +52,7 @@ import com.televault.aakif.backup.TelegramMtprotoAuthStage
 import com.televault.aakif.backup.TelegramMtprotoAuthUiState
 import com.televault.aakif.backup.TelegramRemoteBackupSummary
 import com.televault.aakif.backup.ThumbnailHelper
+import com.televault.aakif.backup.TransferNotificationHelper
 import com.televault.aakif.backup.UnifiedAppBackupCandidate
 import com.televault.aakif.backup.VaultCacheManager
 import com.televault.aakif.backup.WhatsAppInstallationInfo
@@ -79,6 +82,7 @@ import com.televault.aakif.permissions.PermissionManager
 import com.televault.aakif.system.TeleVaultStatusWidget
 import com.televault.aakif.ui.screens.ActiveMediaViewer
 import com.televault.aakif.ui.screens.AudioPlayerState
+import com.televault.aakif.ui.screens.AudioTrackItem
 import com.televault.aakif.ui.screens.LocalStorageItem
 import com.televault.aakif.ui.screens.PhotoViewerItem
 import com.televault.aakif.util.AppUpdateInfo
@@ -93,6 +97,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -205,12 +210,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _streamCacheBytes = MutableStateFlow(0L)
     val streamCacheBytes: StateFlow<Long> = _streamCacheBytes.asStateFlow()
 
-    // Zero-loading Room-backed Vault & Gallery timelines
-    val cloudVaultEntries: StateFlow<List<CloudVaultEntryEntity>> = vaultDao.observeAll()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _optimisticVaultOverrides = MutableStateFlow<Map<String, CloudVaultEntryEntity>>(emptyMap())
+    private val _optimisticTrashedIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _optimisticFolders = MutableStateFlow<List<CloudFolderEntity>>(emptyList())
 
-    val cloudVirtualFolders: StateFlow<List<CloudFolderEntity>> = vaultDao.observeFolders()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    // Zero-loading Room-backed Vault & Gallery timelines layered with 0ms optimistic state
+    val cloudVaultEntries: StateFlow<List<CloudVaultEntryEntity>> = combine(
+        vaultDao.observeAll(),
+        _optimisticVaultOverrides,
+        _optimisticTrashedIds
+    ) { persisted, overrides, trashed ->
+        if (overrides.isEmpty() && trashed.isEmpty()) {
+            persisted
+        } else {
+            persisted.mapNotNull { entry ->
+                if (entry.backupId in trashed) null else (overrides[entry.backupId] ?: entry)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val cloudVirtualFolders: StateFlow<List<CloudFolderEntity>> = combine(
+        vaultDao.observeFolders(),
+        _optimisticFolders
+    ) { persisted, optimistic ->
+        if (optimistic.isEmpty()) persisted
+        else (persisted + optimistic).distinctBy { it.folderPath }.sortedBy { it.displayName }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val galleryMediaItems: StateFlow<List<GalleryMediaEntity>> = galleryDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -223,7 +248,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     data class FreeUpSpacePrompt(
         val items: List<GalleryMediaEntity>,
-        val totalBytes: Long
+        val totalBytes: Long,
+        val duplicateEntries: List<CloudVaultEntryEntity> = emptyList(),
+        val duplicateBytes: Long = 0L
     )
 
     private val _freeUpSpacePrompt = MutableStateFlow<FreeUpSpacePrompt?>(null)
@@ -231,13 +258,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissFreeUpSpacePrompt() { _freeUpSpacePrompt.value = null }
 
+    fun trashPostBackupDuplicates(duplicates: List<CloudVaultEntryEntity>) {
+        if (duplicates.isEmpty()) return
+        moveCloudToTrash(duplicates)
+        refreshCleanerScan()
+    }
+
     private suspend fun checkAndOfferFreeUpSpace() {
-        val verified = withContext(Dispatchers.IO) {
-            galleryDao.getVerifiedBackedUpLocalItems()
+        val (verified, removableDuplicates) = withContext(Dispatchers.IO) {
+            val localVerified = galleryDao.getVerifiedBackedUpLocalItems()
+            val allDups = vaultDao.findDuplicateEntries()
+            val extras = allDups
+                .groupBy { it.sha256 }
+                .values
+                .flatMap { group -> group.sortedByDescending { it.dateModifiedMillis }.drop(1) }
+            localVerified to extras
         }
-        val total = verified.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-        if (verified.isNotEmpty() && total > 0L) {
-            _freeUpSpacePrompt.value = FreeUpSpacePrompt(items = verified, totalBytes = total)
+        val localTotal = verified.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val dupTotal = removableDuplicates.sumOf { it.totalPlainSizeBytes.coerceAtLeast(0L) }
+        if ((verified.isNotEmpty() && localTotal > 0L) || removableDuplicates.isNotEmpty()) {
+            _freeUpSpacePrompt.value = FreeUpSpacePrompt(
+                items = verified,
+                totalBytes = localTotal,
+                duplicateEntries = removableDuplicates,
+                duplicateBytes = dupTotal
+            )
         }
     }
 
@@ -278,6 +323,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _audioPlayerState = MutableStateFlow<AudioPlayerState?>(null)
     val audioPlayerState: StateFlow<AudioPlayerState?> = _audioPlayerState.asStateFlow()
+
+    private val _detectedRemoteMasterIndex = MutableStateFlow<DetectedMasterIndexInfo?>(null)
+    val detectedRemoteMasterIndex: StateFlow<DetectedMasterIndexInfo?> = _detectedRemoteMasterIndex.asStateFlow()
+
+    private val _offlinePinnedBytes = MutableStateFlow(0L)
+    val offlinePinnedBytes: StateFlow<Long> = _offlinePinnedBytes.asStateFlow()
 
     @Volatile
     private var sessionDecryptPassword: String = ""
@@ -709,6 +760,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _localBackupStorageBytes.value = computeDirBytes(backupDir)
             _thumbnailCacheBytes.value = VaultCacheManager.thumbnailCacheBytes(context)
             _streamCacheBytes.value = VaultCacheManager.streamCacheBytes(context)
+            _offlinePinnedBytes.value = VaultCacheManager.offlinePinnedBytes(context)
             _cacheBytes.value = computeDirBytes(context.cacheDir)
         }
     }
@@ -726,8 +778,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             settingsRepo.setCacheLimitPreset(preset)
             VaultCacheManager.trimCachesToLimit(context, preset.maxBytes)
+            enforceOfflineSmartCap(preset.maxBytes)
             refreshStorageMetrics()
             _uiNotice.value = "Cache limit set to ${preset.label}"
+        }
+    }
+
+    fun setAutoPinFavoritesOffline(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsRepo.setAutoPinFavoritesOffline(enabled)
+            if (enabled) {
+                val favs = cloudVaultEntries.value.filter { it.isFavorite && !it.isAvailableOffline }
+                favs.forEach { autoPinFavoriteIfWithinCap(it) }
+            }
+            refreshStorageMetrics()
+            _uiNotice.value = if (enabled) {
+                "Starred favorites will auto-cache offline within your smart cap"
+            } else {
+                "Auto-pin Favorites offline paused"
+            }
         }
     }
 
@@ -1680,6 +1749,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiNotice.value = "Connected to Telegram Saved Messages"
         TeleVaultStatusWidget.refreshAll(context, settings.value.lastBackupTimestampMillis, true)
         refreshRemoteBackups()
+        autoDetectRemoteMasterIndexAfterLogin()
+    }
+
+    fun autoDetectRemoteMasterIndexAfterLogin() {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) return
+        val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
+        viewModelScope.launch(Dispatchers.IO) {
+            telegramClient.detectMasterIndexInSavedMessages(backendUrl, s.telegramSessionToken)
+                .onSuccess { detected ->
+                    if (detected != null) {
+                        settingsRepo.setPinnedMasterIndexMessageId(detected.messageId)
+                        DiagnosticLogBuffer.recordInfo("INDEX", "AUTO_DETECTED", "Found pinned master index (${detected.fileSize} bytes)")
+                        val existingCount = vaultDao.getActiveEntriesList().size
+                        val knownKey = sessionDecryptPassword
+                        if (knownKey.isNotBlank() && existingCount == 0) {
+                            restoreDetectedMasterIndexInternal(detected, knownKey)
+                        } else if (existingCount == 0 || _needsVaultPasswordForAccount.value) {
+                            _detectedRemoteMasterIndex.value = detected
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    DiagnosticLogBuffer.recordWarn("INDEX", "AUTO_DETECT_FAIL", err.message ?: "Master index scan failed")
+                }
+        }
+    }
+
+    fun dismissDetectedRemoteMasterIndex() {
+        _detectedRemoteMasterIndex.value = null
+    }
+
+    fun restoreDetectedMasterIndex(secret: String) {
+        val detected = _detectedRemoteMasterIndex.value ?: return
+        val clean = secret.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            restoreDetectedMasterIndexInternal(detected, clean)
+        }
+    }
+
+    private suspend fun restoreDetectedMasterIndexInternal(
+        detected: DetectedMasterIndexInfo,
+        secret: String
+    ) {
+        val s = settings.value
+        val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
+        val tmpFile = File(context.cacheDir, "detected_master_index_${detected.messageId}.tvidx.tmp")
+        telegramClient.downloadFileByIdWithRetry(
+            backendBaseUrl = backendUrl,
+            sessionToken = s.telegramSessionToken,
+            fileId = detected.fileId,
+            outFile = tmpFile
+        ).onSuccess { downloaded ->
+            MasterIndexRecoveryEngine.importEncryptedIndex(downloaded, db, secret)
+                .onSuccess { count ->
+                    val recoveryType = if (secret.split(Regex("\\s+")).size >= 12) "PHRASE_12" else "PASSWORD"
+                    sessionDecryptPassword = secret
+                    _needsVaultPasswordForAccount.value = false
+                    val accountId = resolveEffectiveTelegramUserId(s.telegramUserId, s.telegramPhoneMasked, s.telegramChatLabel)
+                    if (accountId.isNotBlank()) {
+                        val chars = secret.toCharArray()
+                        EncryptedVaultPrefs.saveVaultKeyForAccount(context, accountId, chars, recoveryType)
+                        chars.fill('\u0000')
+                    }
+                    settingsRepo.saveVaultRecoverySecret(secret, recoveryType)
+                    _detectedRemoteMasterIndex.value = null
+                    refreshCleanerScan()
+                    refreshStorageMetrics()
+                    _uiNotice.value = "Recovered $count vault item(s) from Telegram Saved Messages!"
+                }
+                .onFailure { err ->
+                    _uiNotice.value = err.message ?: "Incorrect recovery password or phrase"
+                }
+            runCatching { downloaded.delete() }
+        }.onFailure { err ->
+            _uiNotice.value = err.message ?: "Failed to download pinned master index"
+        }
     }
 
     fun resetTelegramAuthFlow() {
@@ -1808,15 +1955,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rawLargeFileUri = rawLargeFileUri
             ) { state ->
                 _cloudProgress.value = state
+                TransferNotificationHelper.showLiveProgress(
+                    context = context,
+                    state = state,
+                    isRestore = false,
+                    enabledByUser = settings.value.backupNotificationsEnabled
+                )
             }
             pwChars.fill('\u0000')
             res.onSuccess { manifest ->
+                TransferNotificationHelper.showCompletion(
+                    context = context,
+                    title = "TeleVault Backup Complete",
+                    message = "${manifest.parts.size} encrypted part(s) saved to Saved Messages",
+                    enabledByUser = settings.value.backupNotificationsEnabled
+                )
                 _uiNotice.value = "Uploaded ${manifest.parts.size} encrypted part(s) to Saved Messages"
                 TeleVaultStatusWidget.refreshAll(context, System.currentTimeMillis(), true)
                 refreshRemoteBackups()
                 refreshCleanerScan()
                 checkAndOfferFreeUpSpace()
             }.onFailure { err ->
+                TransferNotificationHelper.showCompletion(
+                    context = context,
+                    title = "TeleVault Backup Paused or Interrupted",
+                    message = err.message ?: "Tap Queue in TeleVault to retry.",
+                    enabledByUser = settings.value.backupNotificationsEnabled
+                )
                 _cloudProgress.value = _cloudProgress.value.copy(
                     isRunning = false,
                     stage = CloudTransferStage.FAILED,
@@ -1831,10 +1996,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = !(cloudBackupEngine.isPausedFlag.get() || cloudRestoreManager.isPausedFlag.get())
         cloudBackupEngine.isPausedFlag.set(next)
         cloudRestoreManager.isPausedFlag.set(next)
-        _cloudProgress.value = _cloudProgress.value.copy(
+        val updated = _cloudProgress.value.copy(
             isPaused = next,
-            stage = if (next) CloudTransferStage.PAUSED else _cloudProgress.value.stage
+            stage = if (next) CloudTransferStage.PAUSED else CloudTransferStage.UPLOADING_PARTS
         )
+        _cloudProgress.value = updated
+        TransferNotificationHelper.showLiveProgress(
+            context = context,
+            state = updated,
+            isRestore = cloudRestoreManager.isRestoreActive.get(),
+            enabledByUser = settings.value.backupNotificationsEnabled
+        )
+        val activeRunId = updated.backupId
+        if (activeRunId.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val run = cloudDao.getBackupRun(activeRunId)
+                if (run != null && run.status != "COMPLETED") {
+                    cloudDao.upsertBackupRun(
+                        run.copy(
+                            status = if (next) "PAUSED" else "IN_PROGRESS",
+                            errorMessage = if (next) "Paused by user — tap Resume anytime" else null
+                        )
+                    )
+                }
+            }
+        }
     }
 
     fun cancelCloudTransfer() {
@@ -1842,8 +2028,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cloudBackupEngine.isPausedFlag.set(false)
         cloudRestoreManager.isCancelledFlag.set(true)
         cloudRestoreManager.isPausedFlag.set(false)
+        TransferNotificationHelper.cancelLive(context)
+        val activeRunId = _cloudProgress.value.backupId
+        if (activeRunId.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val run = cloudDao.getBackupRun(activeRunId)
+                if (run != null && run.status != "COMPLETED") {
+                    cloudDao.upsertBackupRun(
+                        run.copy(
+                            status = "PAUSED",
+                            errorMessage = "Cancelled mid-transfer — tap Resume to continue"
+                        )
+                    )
+                }
+            }
+        }
         _cloudProgress.value = CloudBackupProgressState()
         _uiNotice.value = "Cloud operation cancelled"
+    }
+
+    private fun resolvePasswordForQueueRetry(): String {
+        if (sessionDecryptPassword.isNotBlank()) return sessionDecryptPassword
+        val s = settings.value
+        val accountId = resolveEffectiveTelegramUserId(s.telegramUserId, s.telegramPhoneMasked, s.telegramChatLabel)
+        val accountKey = if (accountId.isNotBlank()) {
+            EncryptedVaultPrefs.loadVaultKeyForAccount(context, accountId)?.concatToString().orEmpty()
+        } else ""
+        if (accountKey.isNotBlank()) return accountKey
+        return KeystorePassphraseVault.unsealForSchedule(s.sealedSchedulePassphrase)?.concatToString().orEmpty()
     }
 
     fun retryBackupQueue() {
@@ -1852,8 +2064,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiNotice.value = "Connect Telegram first to retry queued backups"
             return
         }
-        TelegramBackupWorker.enqueueImmediate(context, s.cloudWifiOnly)
-        _uiNotice.value = "Retrying queued backup..."
+        val queuedRuns = cloudBackupRuns.value.filter { it.status == "FAILED" || it.status == "PAUSED" }
+        if (queuedRuns.isEmpty()) {
+            TelegramBackupWorker.enqueueImmediate(context, s.cloudWifiOnly)
+            _uiNotice.value = "Checking queued backups..."
+            return
+        }
+        val pw = resolvePasswordForQueueRetry()
+        if (pw.isBlank()) {
+            TelegramBackupWorker.enqueueImmediate(context, s.cloudWifiOnly)
+            _uiNotice.value = "Queued background retry..."
+            return
+        }
+        viewModelScope.launch {
+            var resumedCount = 0
+            for (run in queuedRuns) {
+                val ok = executeSingleBackupRunRetry(run, pw, showCompletionCleanup = false)
+                if (ok) resumedCount++
+            }
+            if (resumedCount > 0) {
+                refreshRemoteBackups()
+                refreshCleanerScan()
+                checkAndOfferFreeUpSpace()
+            }
+        }
     }
 
     fun retryBackupRun(run: CloudBackupRunEntity) {
@@ -1862,11 +2096,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiNotice.value = "Connect Telegram first to resume ${run.originalFileName.ifBlank { "backup" }}"
             return
         }
-        TelegramBackupWorker.enqueueImmediate(context, s.cloudWifiOnly)
-        _uiNotice.value = "Resuming ${run.originalFileName.ifBlank { "backup" }}..."
+        val pw = resolvePasswordForQueueRetry()
+        if (pw.isBlank()) {
+            TelegramBackupWorker.enqueueImmediate(context, s.cloudWifiOnly)
+            _uiNotice.value = "Queued retry for ${run.originalFileName.ifBlank { "backup" }}..."
+            return
+        }
+        viewModelScope.launch {
+            val ok = executeSingleBackupRunRetry(run, pw, showCompletionCleanup = true)
+            if (ok) {
+                refreshRemoteBackups()
+                refreshCleanerScan()
+            }
+        }
+    }
+
+    private suspend fun executeSingleBackupRunRetry(
+        run: CloudBackupRunEntity,
+        password: String,
+        showCompletionCleanup: Boolean
+    ): Boolean {
+        val s = settings.value
+        val cats = run.categoriesCsv
+            .split(',')
+            .mapNotNull { id -> CloudBackupCategory.entries.firstOrNull { it.id == id.trim() } }
+            .toSet()
+        val rawUri = CloudBackupEngine.getRawUriForRun(context, run.backupId)?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val effectiveCats = if (cats.isEmpty() && rawUri == null) _selectedCloudCategories.value else cats
+        val pwChars = password.toCharArray()
+        val res = cloudBackupEngine.performCloudBackup(
+            backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+            sessionToken = s.telegramSessionToken,
+            deviceName = s.deviceName,
+            password = pwChars,
+            selectedCategories = effectiveCats,
+            incrementalOnly = run.backupMode == "INCREMENTAL",
+            wifiOnly = s.cloudWifiOnly,
+            pickedFileUris = emptyList(),
+            accessMode = backupAccessMode.value,
+            requestedChunkBytes = s.telegramChunkPreset.sizeBytes,
+            rawLargeFileUri = rawUri,
+            resumeRunId = run.backupId
+        ) { state ->
+            _cloudProgress.value = state
+            TransferNotificationHelper.showLiveProgress(
+                context = context,
+                state = state,
+                isRestore = false,
+                enabledByUser = settings.value.backupNotificationsEnabled
+            )
+        }
+        pwChars.fill('\u0000')
+        return res.fold(
+            onSuccess = { manifest ->
+                TransferNotificationHelper.showCompletion(
+                    context = context,
+                    title = "TeleVault Backup Resumed & Complete",
+                    message = "${manifest.originalFileName.ifBlank { manifest.backupId }} • ${manifest.parts.size} part(s) verified",
+                    enabledByUser = settings.value.backupNotificationsEnabled
+                )
+                _uiNotice.value = "Resumed and completed ${manifest.originalFileName.ifBlank { manifest.backupId }}"
+                TeleVaultStatusWidget.refreshAll(context, System.currentTimeMillis(), true)
+                if (showCompletionCleanup) checkAndOfferFreeUpSpace()
+                true
+            },
+            onFailure = { err ->
+                TransferNotificationHelper.showCompletion(
+                    context = context,
+                    title = "TeleVault Backup Failed",
+                    message = err.message ?: "Retry interrupted",
+                    enabledByUser = settings.value.backupNotificationsEnabled
+                )
+                _cloudProgress.value = _cloudProgress.value.copy(
+                    isRunning = false,
+                    stage = CloudTransferStage.FAILED,
+                    errorMessage = err.message
+                )
+                _uiNotice.value = err.message ?: "Failed to resume ${run.originalFileName}"
+                false
+            }
+        )
+    }
+
+    fun openRestorePickerForRun(run: CloudBackupRunEntity) {
+        if (run.manifestJson.isNotBlank()) {
+            val decoded = runCatching {
+                kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+                    .decodeFromString<CloudBackupManifest>(run.manifestJson)
+            }.getOrNull()
+            if (decoded != null) {
+                _unlockedManifestForRestore.value = decoded
+                return
+            }
+        }
+        val matchingRemote = _remoteBackups.value.firstOrNull { it.backupId == run.backupId }
+        val pw = resolvePasswordForQueueRetry()
+        if (matchingRemote != null && pw.isNotBlank()) {
+            unlockRemoteBackupManifest(matchingRemote, pw, restoreAllImmediately = false)
+        } else {
+            _uiNotice.value = "Open Cloud Drive to unlock and restore this backup"
+        }
     }
 
     fun dismissBackupRun(run: CloudBackupRunEntity) {
+        CloudBackupEngine.clearRawUriForRun(context, run.backupId)
         viewModelScope.launch(Dispatchers.IO) {
             cloudDao.deleteBackupRun(run.backupId)
             cloudDao.deletePartsForBackup(run.backupId)
@@ -1958,12 +2291,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 settingsSelection = settingsSelection
             ) { state ->
                 _cloudProgress.value = state
+                TransferNotificationHelper.showLiveProgress(
+                    context = context,
+                    state = state,
+                    isRestore = true,
+                    enabledByUser = settings.value.backupNotificationsEnabled
+                )
             }
             pwChars.fill('\u0000')
             res.onSuccess { report ->
+                TransferNotificationHelper.showCompletion(
+                    context = context,
+                    title = "TeleVault Restore Complete",
+                    message = "${report.restoredItems.size} item(s) restored safely",
+                    enabledByUser = settings.value.backupNotificationsEnabled
+                )
                 _lastRestoreReport.value = report
                 _uiNotice.value = "Restore complete: ${report.restoredItems.size} item(s) restored"
             }.onFailure { err ->
+                TransferNotificationHelper.showCompletion(
+                    context = context,
+                    title = "TeleVault Restore Interrupted",
+                    message = err.message ?: "Restore failed",
+                    enabledByUser = settings.value.backupNotificationsEnabled
+                )
                 _cloudProgress.value = _cloudProgress.value.copy(
                     isRunning = false,
                     stage = CloudTransferStage.FAILED,
@@ -2149,32 +2500,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createVirtualCloudFolder(displayName: String, parentPath: String) {
+        val clean = displayName.trim().replace('/', '_')
+        if (clean.isEmpty()) return
+        val path = if (parentPath == "/") "/$clean" else "${parentPath.trimEnd('/')}/$clean"
+        val folder = CloudFolderEntity(folderPath = path, displayName = clean, parentPath = parentPath)
+        _optimisticFolders.update { it + folder }
+        _uiNotice.value = "Created virtual folder: $clean"
         viewModelScope.launch(Dispatchers.IO) {
-            val clean = displayName.trim().replace('/', '_')
-            if (clean.isEmpty()) return@launch
-            val path = if (parentPath == "/") "/$clean" else "${parentPath.trimEnd('/')}/$clean"
-            vaultDao.upsertFolder(CloudFolderEntity(folderPath = path, displayName = clean, parentPath = parentPath))
-            _uiNotice.value = "Created virtual folder: $clean"
+            runCatching {
+                vaultDao.upsertFolder(folder)
+            }.onFailure { err ->
+                _optimisticFolders.update { list -> list.filterNot { it.folderPath == path } }
+                DiagnosticLogBuffer.recordError("VAULT", "FOLDER_FAIL", err.message ?: "Folder create failed")
+                _uiNotice.value = "Couldn't save folder — reverted change"
+            }.onSuccess {
+                _optimisticFolders.update { list -> list.filterNot { it.folderPath == path } }
+            }
         }
     }
 
     fun renameCloudVaultEntry(entry: CloudVaultEntryEntity, newName: String) {
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty()) return
+        val optimistic = entry.copy(originalFileName = cleanName, dateModifiedMillis = System.currentTimeMillis())
+        _optimisticVaultOverrides.update { it + (entry.backupId to optimistic) }
+        _uiNotice.value = "Renamed to $cleanName"
         viewModelScope.launch(Dispatchers.IO) {
-            vaultDao.rename(entry.backupId, newName.trim())
-            _uiNotice.value = "Renamed to $newName"
+            runCatching {
+                vaultDao.rename(entry.backupId, cleanName)
+            }.onFailure { err ->
+                _optimisticVaultOverrides.update { it - entry.backupId }
+                DiagnosticLogBuffer.recordError("VAULT", "RENAME_FAIL", err.message ?: "Rename failed")
+                _uiNotice.value = "Rename failed — reverted to ${entry.originalFileName}"
+            }.onSuccess {
+                _optimisticVaultOverrides.update { it - entry.backupId }
+            }
         }
     }
 
     fun moveCloudVaultEntry(entry: CloudVaultEntryEntity, folderPath: String) {
+        val optimistic = entry.copy(virtualFolderPath = folderPath)
+        _optimisticVaultOverrides.update { it + (entry.backupId to optimistic) }
+        _uiNotice.value = "Moved to $folderPath"
         viewModelScope.launch(Dispatchers.IO) {
-            vaultDao.moveToFolder(entry.backupId, folderPath)
-            _uiNotice.value = "Moved to $folderPath"
+            runCatching {
+                vaultDao.moveToFolder(entry.backupId, folderPath)
+            }.onFailure { err ->
+                _optimisticVaultOverrides.update { it - entry.backupId }
+                DiagnosticLogBuffer.recordError("VAULT", "MOVE_FAIL", err.message ?: "Move failed")
+                _uiNotice.value = "Move failed — reverted"
+            }.onSuccess {
+                _optimisticVaultOverrides.update { it - entry.backupId }
+            }
         }
     }
 
     fun toggleCloudVaultFavorite(entry: CloudVaultEntryEntity) {
+        val nextFav = !entry.isFavorite
+        val optimistic = entry.copy(isFavorite = nextFav)
+        _optimisticVaultOverrides.update { it + (entry.backupId to optimistic) }
         viewModelScope.launch(Dispatchers.IO) {
-            vaultDao.setFavorite(entry.backupId, !entry.isFavorite)
+            runCatching {
+                vaultDao.setFavorite(entry.backupId, nextFav)
+            }.onFailure { err ->
+                _optimisticVaultOverrides.update { it - entry.backupId }
+                DiagnosticLogBuffer.recordError("VAULT", "FAV_FAIL", err.message ?: "Favorite toggle failed")
+                _uiNotice.value = "Couldn't update favorite — reverted"
+            }.onSuccess {
+                _optimisticVaultOverrides.update { it - entry.backupId }
+                if (nextFav && settings.value.autoPinFavoritesOffline) {
+                    autoPinFavoriteIfWithinCap(entry.copy(isFavorite = true))
+                }
+            }
         }
     }
 
@@ -2208,6 +2605,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             entries.forEach { vaultDao.setFavorite(it.backupId, targetFav) }
             _uiNotice.value = if (targetFav) "Starred ${entries.size} item(s)" else "Removed stars from ${entries.size} item(s)"
+            if (targetFav && settings.value.autoPinFavoritesOffline) {
+                entries.forEach { autoPinFavoriteIfWithinCap(it.copy(isFavorite = true)) }
+            }
         }
     }
 
@@ -2221,11 +2621,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveCloudToTrash(entries: List<CloudVaultEntryEntity>) {
         if (entries.isEmpty()) return
+        val ids = entries.map { it.backupId }.toSet()
+        _optimisticTrashedIds.update { it + ids }
+        _uiNotice.value = "Moved ${entries.size} item(s) to Trash (30 days)"
         viewModelScope.launch(Dispatchers.IO) {
             val now = System.currentTimeMillis()
-            entries.forEach { vaultDao.moveToTrash(it.backupId, now) }
-            refreshCleanerScan()
-            _uiNotice.value = "Moved ${entries.size} item(s) to Trash (30 days)"
+            runCatching {
+                entries.forEach { vaultDao.moveToTrash(it.backupId, now) }
+                refreshCleanerScan()
+            }.onFailure { err ->
+                _optimisticTrashedIds.update { it - ids }
+                DiagnosticLogBuffer.recordError("VAULT", "TRASH_FAIL", err.message ?: "Move to trash failed")
+                _uiNotice.value = "Couldn't move to Trash — reverted"
+            }.onSuccess {
+                _optimisticTrashedIds.update { it - ids }
+            }
         }
     }
 
@@ -2331,6 +2741,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.saveVaultRecoverySecret(secret, recoveryType)
             MasterIndexRecoveryEngine.exportEncryptedIndex(context, db, secret)
+                .onSuccess { indexFile ->
+                    syncMasterIndexToTelegramInBackground(indexFile)
+                }
             _uiNotice.value = if (recoveryType == "PHRASE_12") {
                 "12-word recovery key saved securely"
             } else {
@@ -2343,11 +2756,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             MasterIndexRecoveryEngine.exportEncryptedIndex(context, db, secret)
                 .onSuccess { file ->
-                    _uiNotice.value = "Encrypted master index saved (${file.name})"
+                    syncMasterIndexToTelegramInBackground(file)
+                    _uiNotice.value = "Encrypted master index saved & synced (${file.name})"
                 }
                 .onFailure { err ->
                     _uiNotice.value = err.message ?: "Failed to export master index"
                 }
+        }
+    }
+
+    private fun syncMasterIndexToTelegramInBackground(indexFile: File) {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) return
+        val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = vaultDao.getActiveEntriesList().size
+            telegramClient.uploadMasterIndex(
+                backendBaseUrl = backendUrl,
+                sessionToken = s.telegramSessionToken,
+                indexFile = indexFile,
+                deviceId = s.deviceUniqueId,
+                entryCount = count
+            ).onSuccess { resp ->
+                if (resp.messageId > 0L) {
+                    settingsRepo.setPinnedMasterIndexMessageId(resp.messageId)
+                    DiagnosticLogBuffer.recordInfo("INDEX", "CLOUD_SYNC_OK", "Synced master index to Saved Messages")
+                }
+            }.onFailure { err ->
+                DiagnosticLogBuffer.recordWarn("INDEX", "CLOUD_SYNC_FAIL", err.message ?: "Master index upload failed")
+            }
         }
     }
 
@@ -2366,6 +2803,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { err ->
                     _uiNotice.value = err.message ?: "Unable to decrypt master index (check key)"
                 }
+        }
+    }
+
+    private suspend fun enforceOfflineSmartCap(maxBudgetBytes: Long) {
+        var currentBytes = VaultCacheManager.offlinePinnedBytes(context)
+        if (currentBytes <= maxBudgetBytes) return
+        val pinned = offlineCloudEntries.value
+            .sortedWith(compareBy<CloudVaultEntryEntity> { it.isFavorite }.thenBy { it.dateModifiedMillis })
+        for (item in pinned) {
+            if (currentBytes <= maxBudgetBytes) break
+            val localFile = item.offlineLocalPath.takeIf { it.isNotBlank() }?.let { File(it) }
+            val freed = localFile?.takeIf { it.exists() }?.length() ?: item.totalPlainSizeBytes
+            runCatching { localFile?.delete() }
+            vaultDao.setOfflinePinned(item.backupId, false, "")
+            currentBytes = (currentBytes - freed).coerceAtLeast(0L)
+        }
+        _offlinePinnedBytes.value = VaultCacheManager.offlinePinnedBytes(context)
+    }
+
+    private suspend fun autoPinFavoriteIfWithinCap(entry: CloudVaultEntryEntity) {
+        val s = settings.value
+        if (!s.autoPinFavoritesOffline || entry.isAvailableOffline) return
+        val password = sessionDecryptPassword
+        if (password.isBlank()) return
+        if (!NetworkAdaptationEngine.isOnline(context) || !s.telegramLinked || s.telegramSessionToken.isBlank()) return
+
+        val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
+        if (chunks.isEmpty()) return
+
+        val maxBudget = s.cacheLimitPreset.maxBytes
+        var currentOffline = VaultCacheManager.offlinePinnedBytes(context)
+        if (!VaultCacheManager.canAutoPinWithinCap(entry.totalPlainSizeBytes, currentOffline, maxBudget)) {
+            // Try freeing non-favorite pinned files first so Favorites get priority
+            val evictCandidates = offlineCloudEntries.value
+                .filter { !it.isFavorite }
+                .sortedBy { it.dateModifiedMillis }
+            for (cand in evictCandidates) {
+                if (VaultCacheManager.canAutoPinWithinCap(entry.totalPlainSizeBytes, currentOffline, maxBudget)) break
+                val f = cand.offlineLocalPath.takeIf { it.isNotBlank() }?.let { File(it) }
+                val freed = f?.takeIf { it.exists() }?.length() ?: 0L
+                runCatching { f?.delete() }
+                vaultDao.setOfflinePinned(cand.backupId, false, "")
+                currentOffline = (currentOffline - freed).coerceAtLeast(0L)
+            }
+        }
+
+        if (!VaultCacheManager.canAutoPinWithinCap(entry.totalPlainSizeBytes, currentOffline, maxBudget)) {
+            DiagnosticLogBuffer.recordInfo("OFFLINE", "SKIP_CAP", "Favorite exceeds smart offline cache cap")
+            return
+        }
+
+        val offlineDir = VaultCacheManager.getOfflineDir(context)
+        val safeName = entry.originalFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val target = File(offlineDir, "${entry.backupId}_$safeName")
+        val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
+        ParallelChunkDownloader.downloadDecryptAndMerge(
+            context = context,
+            telegramClient = telegramClient,
+            backendUrl = backendUrl,
+            sessionToken = s.telegramSessionToken,
+            backupId = entry.backupId,
+            chunks = chunks,
+            password = password.toCharArray(),
+            outputFile = target,
+            expectedPlainSha256 = entry.sha256,
+            parallelStreams = s.parallelDownloadStreams,
+            maxCacheBytes = maxBudget
+        ).onSuccess { saved ->
+            vaultDao.setOfflinePinned(entry.backupId, true, saved.absolutePath)
+            _offlinePinnedBytes.value = VaultCacheManager.offlinePinnedBytes(context)
+            DiagnosticLogBuffer.recordInfo("OFFLINE", "AUTOPIN_OK", "Auto-pinned favorite offline")
+        }.onFailure { err ->
+            DiagnosticLogBuffer.recordWarn("OFFLINE", "AUTOPIN_FAIL", err.message ?: "Favorite auto-pin failed")
         }
     }
 
@@ -2439,6 +2949,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissMediaViewer() { _activeMediaViewer.value = null }
     fun closeAudioPlayer() { _audioPlayerState.value = null }
 
+    fun selectAudioQueueTrack(index: Int) {
+        val current = _audioPlayerState.value ?: return
+        if (index !in current.queue.indices) return
+        val next = current.queue[index]
+        _audioPlayerState.value = current.copy(
+            title = next.title,
+            subtitle = next.subtitle,
+            uri = next.uri,
+            isTeleVaultStream = next.isTeleVaultStream,
+            streamBackupId = next.streamBackupId,
+            currentIndex = index
+        )
+    }
+
     fun openLocalStorageItem(item: LocalStorageItem) {
         val file = File(item.path)
         val hasDirectFile = file.exists() && file.canRead()
@@ -2457,7 +2981,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _activeMediaViewer.value = ActiveMediaViewer.Video(item.name, uri, isTeleVaultStream = false)
             }
             mime.startsWith("audio/") -> {
-                _audioPlayerState.value = AudioPlayerState(item.name, "Local Storage", uri, isTeleVaultStream = false)
+                val siblingTracks = file.parentFile?.listFiles()
+                    ?.filter { f ->
+                        f.isFile && f.extension.lowercase() in setOf("mp3", "m4a", "wav", "ogg", "flac", "aac", "opus")
+                    }
+                    ?.sortedBy { it.name.lowercase() }
+                    ?.map { AudioTrackItem(it.name, "Local Storage", Uri.fromFile(it), isTeleVaultStream = false) }
+                    ?: emptyList()
+                val idx = siblingTracks.indexOfFirst { it.uri == uri }.takeIf { it >= 0 } ?: 0
+                val queue = if (siblingTracks.size > 1) siblingTracks else listOf(
+                    AudioTrackItem(item.name, "Local Storage", uri, isTeleVaultStream = false)
+                )
+                _audioPlayerState.value = AudioPlayerState(
+                    title = item.name,
+                    subtitle = "Local Storage",
+                    uri = uri,
+                    isTeleVaultStream = false,
+                    queue = queue,
+                    currentIndex = idx
+                )
             }
             mime.startsWith("image/") -> {
                 _activeMediaViewer.value = ActiveMediaViewer.PhotoGallery(

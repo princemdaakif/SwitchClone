@@ -108,7 +108,17 @@ class DailyPhotosBackupWorker(
                     accessMode = BackupAccessMode.STANDARD_NON_ROOT,
                     requestedChunkBytes = settings.telegramChunkPreset.sizeBytes,
                     rawLargeFileUri = uri,
-                    onProgress = { }
+                    onProgress = { state ->
+                        TransferNotificationHelper.showLiveProgress(
+                            context = applicationContext,
+                            state = state.copy(
+                                operationLabel = "Auto-Backing Up Photos (${uploaded + 1}/${pending.size})",
+                                originalFileName = item.displayName
+                            ),
+                            isRestore = false,
+                            enabledByUser = settings.backupNotificationsEnabled
+                        )
+                    }
                 )
 
                 val manifest = res.getOrNull()
@@ -125,6 +135,17 @@ class DailyPhotosBackupWorker(
             val runs = db.cloudBackupDao().getBackupRunsList()
             MediaIndexSyncEngine.syncVaultEntries(db, runs, emptyList())
             settingsRepo.recordLastPhotoSync(System.currentTimeMillis())
+
+            if (uploaded > 0) {
+                TransferNotificationHelper.showCompletion(
+                    context = applicationContext,
+                    title = "Photo Auto-Backup Complete",
+                    message = "$uploaded new photo(s)/video(s) saved to Saved Messages",
+                    enabledByUser = settings.backupNotificationsEnabled
+                )
+            } else {
+                TransferNotificationHelper.cancelLive(applicationContext)
+            }
 
             return if (uploaded > 0 || pending.isNotEmpty()) Result.success() else Result.success()
         } catch (_: Throwable) {

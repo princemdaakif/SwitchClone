@@ -1,17 +1,22 @@
 package com.televault.aakif.ui.screens
 
-import android.graphics.Bitmap
-import android.graphics.pdf.PdfRenderer
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Image
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,50 +36,67 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -95,8 +118,11 @@ import coil.compose.AsyncImage
 import com.televault.aakif.backup.TeleVaultStreamDataSource
 import com.televault.aakif.backup.TeleVaultStreamRegistry
 import com.televault.aakif.util.Formatters
+import com.televault.aakif.util.PhotoExifHelper
+import com.televault.aakif.util.PhotoExifInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -148,12 +174,22 @@ data class PhotoViewerItem(
     val isCloudOnly: Boolean
 )
 
-data class AudioPlayerState(
+data class AudioTrackItem(
     val title: String,
     val subtitle: String,
     val uri: Uri,
     val isTeleVaultStream: Boolean,
     val streamBackupId: String? = null
+)
+
+data class AudioPlayerState(
+    val title: String,
+    val subtitle: String,
+    val uri: Uri,
+    val isTeleVaultStream: Boolean,
+    val streamBackupId: String? = null,
+    val queue: List<AudioTrackItem> = emptyList(),
+    val currentIndex: Int = 0
 )
 
 /**
@@ -510,20 +546,37 @@ private fun formatPlaybackMs(ms: Long): String {
 }
 
 /**
- * Persistent compact audio mini-player bar docked above the bottom navigation bar.
- * Streams encrypted audio directly via Media3 without storing the full file in RAM.
+ * Persistent audio mini-player bar with expandable full-controls sheet:
+ * - Scrubbing seek Slider + buffering indicator
+ * - Playback speed selector (0.5x – 2.0x)
+ * - Repeat-One toggle + Sleep Timer (15m / 30m / 60m)
+ * - Previous / -10s / Play-Pause / +10s / Next & Up-Next queue
  */
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @OptIn(UnstableApi::class)
 @Composable
 fun AudioMiniPlayerBar(
     audio: AudioPlayerState,
+    onSelectQueueTrack: (Int) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var isPlaying by remember(audio.uri) { mutableStateOf(true) }
+    var isBuffering by remember(audio.uri) { mutableStateOf(false) }
     var positionMs by remember(audio.uri) { mutableLongStateOf(0L) }
     var durationMs by remember(audio.uri) { mutableLongStateOf(0L) }
+    var showFullSheet by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var repeatOne by remember { mutableStateOf(false) }
+    var sleepTimerMinutes by remember { mutableIntStateOf(0) }
+    var sleepRemainingSec by remember { mutableLongStateOf(0L) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    val hasQueue = audio.queue.size > 1
+    val canPrev = hasQueue && audio.currentIndex > 0
+    val canNext = hasQueue && audio.currentIndex < audio.queue.lastIndex
 
     val player = remember(audio.uri, audio.isTeleVaultStream) {
         val builder = ExoPlayer.Builder(context)
@@ -532,21 +585,50 @@ fun AudioMiniPlayerBar(
         }
         builder.build().apply {
             setMediaItem(MediaItem.fromUri(audio.uri))
+            repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            setPlaybackSpeed(playbackSpeed)
             prepare()
             playWhenReady = true
-            addListener(object : Player.Listener {
-                override fun onIsPlayingChanged(playing: Boolean) {
-                    isPlaying = playing
-                }
-            })
         }
     }
 
-    LaunchedEffect(player) {
+    LaunchedEffect(repeatOne, player) {
+        player.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    LaunchedEffect(playbackSpeed, player) {
+        player.setPlaybackSpeed(playbackSpeed)
+    }
+
+    LaunchedEffect(sleepTimerMinutes) {
+        if (sleepTimerMinutes <= 0) {
+            sleepRemainingSec = 0L
+        } else {
+            sleepRemainingSec = sleepTimerMinutes * 60L
+            while (sleepRemainingSec > 0L) {
+                delay(1000L)
+                sleepRemainingSec = (sleepRemainingSec - 1L).coerceAtLeast(0L)
+            }
+            if (player.isPlaying) {
+                player.pause()
+            }
+            sleepTimerMinutes = 0
+        }
+    }
+
+    LaunchedEffect(player, hasQueue, audio.currentIndex) {
         while (true) {
-            positionMs = player.currentPosition.coerceAtLeast(0L)
+            isPlaying = player.isPlaying
+            isBuffering = player.playbackState == Player.STATE_BUFFERING
             durationMs = player.duration.coerceAtLeast(0L)
-            delay(500L)
+            if (!isScrubbing) {
+                positionMs = player.currentPosition.coerceAtLeast(0L)
+            }
+            if (player.playbackState == Player.STATE_ENDED && !repeatOne && canNext) {
+                onSelectQueueTrack(audio.currentIndex + 1)
+                break
+            }
+            delay(350L)
         }
     }
 
@@ -559,11 +641,284 @@ fun AudioMiniPlayerBar(
 
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
+    if (showFullSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val speedOptions = remember { listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f) }
+        val sleepOptions = remember { listOf(0, 15, 30, 60) }
+
+        ModalBottomSheet(
+            onDismissRequest = { showFullSheet = false },
+            sheetState = sheetState
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = audio.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = audio.subtitle + if (audio.isTeleVaultStream) " • Encrypted Stream" else "",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { showFullSheet = false }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Minimize player")
+                    }
+                }
+
+                // Scrubbable Timeline
+                val safeDur = durationMs.coerceAtLeast(1L)
+                val displayPos = if (isScrubbing) (scrubFraction * safeDur).toLong() else positionMs
+                val sliderVal = if (durationMs > 0L) (displayPos.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f) else 0f
+
+                Column {
+                    Slider(
+                        value = sliderVal,
+                        enabled = durationMs > 0L,
+                        onValueChange = { frac ->
+                            isScrubbing = true
+                            scrubFraction = frac
+                        },
+                        onValueChangeFinished = {
+                            if (durationMs > 0L) {
+                                val target = (scrubFraction * durationMs).toLong()
+                                player.seekTo(target)
+                                positionMs = target
+                            }
+                            isScrubbing = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("audio_full_seek_slider")
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(formatMediaDuration(displayPos), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (sleepRemainingSec > 0L) {
+                            val m = sleepRemainingSec / 60L
+                            val s = sleepRemainingSec % 60L
+                            Text("Sleep in %d:%02d".format(m, s), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Text(formatMediaDuration(durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+
+                // Transport Controls
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    IconButton(
+                        enabled = canPrev,
+                        onClick = { onSelectQueueTrack(audio.currentIndex - 1) },
+                        modifier = Modifier.testTag("audio_full_prev")
+                    ) {
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous track")
+                    }
+                    IconButton(
+                        onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) }
+                    ) {
+                        Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds")
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .clickable { if (player.isPlaying) player.pause() else player.play() }
+                            .testTag("audio_full_play_pause")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isBuffering) {
+                                CircularProgressIndicator(
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            val maxPos = player.duration.coerceAtLeast(0L)
+                            val target = player.currentPosition + 10_000L
+                            player.seekTo(if (maxPos > 0L) target.coerceAtMost(maxPos) else target)
+                        }
+                    ) {
+                        Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds")
+                    }
+                    IconButton(
+                        enabled = canNext,
+                        onClick = { onSelectQueueTrack(audio.currentIndex + 1) },
+                        modifier = Modifier.testTag("audio_full_next")
+                    ) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next track")
+                    }
+                }
+
+                // Speed, Repeat, Sleep Timer Row
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    var showSpeedMenu by remember { mutableStateOf(false) }
+                    Box {
+                        val spLabel = if (playbackSpeed == 1f) "1x" else "${playbackSpeed.toString().trimEnd('0').trimEnd('.')}x"
+                        FilterChip(
+                            selected = playbackSpeed != 1f,
+                            onClick = { showSpeedMenu = true },
+                            leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            label = { Text("Speed $spLabel") },
+                            modifier = Modifier.testTag("audio_speed_chip")
+                        )
+                        DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                            speedOptions.forEach { sp ->
+                                DropdownMenuItem(
+                                    text = { Text("${sp.toString().trimEnd('0').trimEnd('.')}x") },
+                                    onClick = {
+                                        playbackSpeed = sp
+                                        showSpeedMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    FilterChip(
+                        selected = repeatOne,
+                        onClick = { repeatOne = !repeatOne },
+                        leadingIcon = { Icon(Icons.Rounded.RepeatOne, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        label = { Text("Loop") },
+                        modifier = Modifier.testTag("audio_repeat_chip")
+                    )
+
+                    var showSleepMenu by remember { mutableStateOf(false) }
+                    Box {
+                        FilterChip(
+                            selected = sleepTimerMinutes > 0,
+                            onClick = { showSleepMenu = true },
+                            leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            label = { Text(if (sleepTimerMinutes > 0) "${sleepTimerMinutes}m" else "Sleep") },
+                            modifier = Modifier.testTag("audio_sleep_chip")
+                        )
+                        DropdownMenu(expanded = showSleepMenu, onDismissRequest = { showSleepMenu = false }) {
+                            sleepOptions.forEach { mins ->
+                                DropdownMenuItem(
+                                    text = { Text(if (mins == 0) "Off" else "$mins minutes") },
+                                    onClick = {
+                                        sleepTimerMinutes = mins
+                                        showSleepMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (hasQueue) {
+                    Text(
+                        text = "Up Next (${audio.queue.size} tracks)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                    ) {
+                        itemsIndexed(audio.queue, key = { i, item -> "${i}_${item.uri}" }) { idx, track ->
+                            val isCurrent = idx == audio.currentIndex
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSelectQueueTrack(idx) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCurrent) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+                                        contentDescription = null,
+                                        tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+    }
+
     Surface(
         tonalElevation = 6.dp,
         shadowElevation = 4.dp,
         color = MaterialTheme.colorScheme.secondaryContainer,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable { showFullSheet = true }
     ) {
         Column {
             LinearProgressIndicator(
@@ -578,7 +933,7 @@ fun AudioMiniPlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -588,7 +943,7 @@ fun AudioMiniPlayerBar(
                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.MusicNote,
+                        imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
@@ -604,12 +959,22 @@ fun AudioMiniPlayerBar(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${audio.subtitle} • ${formatMediaDuration(positionMs)} / ${formatMediaDuration(durationMs)}",
+                        text = "${audio.subtitle} • ${formatMediaDuration(positionMs)} / ${formatMediaDuration(durationMs)}" +
+                            if (playbackSpeed != 1f) " • ${playbackSpeed}x" else "",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (canNext) {
+                    IconButton(onClick = { onSelectQueueTrack(audio.currentIndex + 1) }) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Next track",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
                 }
                 IconButton(
                     onClick = {
@@ -620,6 +985,16 @@ fun AudioMiniPlayerBar(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+                IconButton(
+                    onClick = { showFullSheet = true },
+                    modifier = Modifier.testTag("audio_mini_expand")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandLess,
+                        contentDescription = "Expand audio player",
                         tint = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
@@ -639,8 +1014,11 @@ fun AudioMiniPlayerBar(
 }
 
 /**
- * Full-screen swipeable Photo Viewer with pinch-to-zoom, favorite toggle, and info overlay.
+ * Full-screen swipeable Photo Lightbox with smooth HorizontalPager paging,
+ * double-tap zoom, multi-touch pinch/pan without stealing horizontal swipes,
+ * collapsible overlay controls, and real EXIF metadata bottom sheet.
  */
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhotoViewerDialog(
     items: List<PhotoViewerItem>,
@@ -649,9 +1027,13 @@ fun PhotoViewerDialog(
     onDownloadCloudItem: (PhotoViewerItem) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val safeInitial = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { items.size })
-    var showInfo by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
+    var showInfoSheet by remember { mutableStateOf(false) }
+    var currentPageZoomed by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -661,35 +1043,100 @@ fun PhotoViewerDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
+                .testTag("photo_lightbox_dialog")
         ) {
             if (items.isNotEmpty()) {
                 HorizontalPager(
                     state = pagerState,
-                    modifier = Modifier.fillMaxSize()
+                    userScrollEnabled = !currentPageZoomed,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("photo_lightbox_pager")
                 ) { page ->
                     val item = items[page]
-                    var scale by remember(item.key) { mutableFloatStateOf(1f) }
-                    var offset by remember(item.key) { mutableStateOf(Offset.Zero) }
+                    val scaleAnim = remember(item.key) { Animatable(1f) }
+                    val offsetAnim = remember(item.key) { Animatable(Offset.Zero, Offset.VectorConverter) }
+                    var containerSize by remember(item.key) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+
+                    LaunchedEffect(pagerState.currentPage) {
+                        if (pagerState.currentPage != page && scaleAnim.value > 1f) {
+                            scaleAnim.snapTo(1f)
+                            offsetAnim.snapTo(Offset.Zero)
+                        } else if (pagerState.currentPage == page) {
+                            currentPageZoomed = scaleAnim.value > 1.03f
+                        }
+                    }
+
                     val imageModel: Any = when {
                         item.localUri.isNotBlank() -> Uri.parse(item.localUri)
                         item.thumbnailPath.isNotBlank() -> File(item.thumbnailPath)
                         else -> ""
                     }
+
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .fillMaxSize()
+                            .onSizeChanged { containerSize = it }
                             .pointerInput(item.key) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    val newScale = (scale * zoom).coerceIn(1f, 4f)
-                                    scale = newScale
-                                    offset = if (newScale > 1f) offset + pan else Offset.Zero
-                                }
+                                detectTapGestures(
+                                    onTap = { showControls = !showControls },
+                                    onDoubleTap = { tap ->
+                                        scope.launch {
+                                            if (scaleAnim.value > 1.15f) {
+                                                currentPageZoomed = false
+                                                launch { scaleAnim.animateTo(1f, spring()) }
+                                                launch { offsetAnim.animateTo(Offset.Zero, spring()) }
+                                            } else {
+                                                val targetScale = 2.5f
+                                                val cx = containerSize.width / 2f
+                                                val cy = containerSize.height / 2f
+                                                val maxPanX = (containerSize.width * (targetScale - 1f)) / 2f
+                                                val maxPanY = (containerSize.height * (targetScale - 1f)) / 2f
+                                                val targetOffset = Offset(
+                                                    x = ((cx - tap.x) * (targetScale - 1f)).coerceIn(-maxPanX, maxPanX),
+                                                    y = ((cy - tap.y) * (targetScale - 1f)).coerceIn(-maxPanY, maxPanY)
+                                                )
+                                                currentPageZoomed = true
+                                                launch { scaleAnim.animateTo(targetScale, spring()) }
+                                                launch { offsetAnim.animateTo(targetOffset, spring()) }
+                                            }
+                                        }
+                                    }
+                                )
                             }
-                            .clickable {
-                                if (scale > 1f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
+                            .pointerInput(item.key) {
+                                // Only intercept pan/pinch when multi-touch or already zoomed so HorizontalPager handles 1x swipe smoothly!
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pointerCount = event.changes.count { it.pressed }
+                                        val zoomed = scaleAnim.value > 1.03f
+                                        if (pointerCount >= 2 || zoomed) {
+                                            val zoomChange = event.calculateZoom()
+                                            val panChange = event.calculatePan()
+                                            val nextScale = (scaleAnim.value * zoomChange).coerceIn(1f, 4.5f)
+                                            val maxPanX = (containerSize.width * (nextScale - 1f)) / 2f
+                                            val maxPanY = (containerSize.height * (nextScale - 1f)) / 2f
+                                            val nextOffset = if (nextScale > 1.02f) {
+                                                Offset(
+                                                    x = (offsetAnim.value.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                                                    y = (offsetAnim.value.y + panChange.y).coerceIn(-maxPanY, maxPanY)
+                                                )
+                                            } else {
+                                                Offset.Zero
+                                            }
+                                            scope.launch {
+                                                scaleAnim.snapTo(nextScale)
+                                                offsetAnim.snapTo(nextOffset)
+                                            }
+                                            currentPageZoomed = nextScale > 1.03f
+                                            if (pointerCount >= 2 || zoomed) {
+                                                event.changes.forEach { if (it.position != it.previousPosition) it.consume() }
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
                                 }
                             }
                     ) {
@@ -700,205 +1147,233 @@ fun PhotoViewerDialog(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    scaleX = scale
-                                    scaleY = scale
-                                    translationX = offset.x
-                                    translationY = offset.y
+                                    scaleX = scaleAnim.value
+                                    scaleY = scaleAnim.value
+                                    translationX = offsetAnim.value.x
+                                    translationY = offsetAnim.value.y
                                 }
                         )
                     }
                 }
 
                 val current = items[pagerState.currentPage.coerceIn(0, items.lastIndex)]
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close photo viewer", tint = Color.White)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = current.title,
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${pagerState.currentPage + 1} / ${items.size} • ${Formatters.formatBytes(current.sizeBytes)}",
-                            color = Color.White.copy(alpha = 0.78f),
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                    IconButton(onClick = { onToggleFavorite(current) }) {
-                        Icon(
-                            imageVector = if (current.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = "Favorite",
-                            tint = if (current.isFavorite) Color(0xFFFF4D6D) else Color.White
-                        )
-                    }
-                    if (current.cloudBackupId.isNotBlank()) {
-                        IconButton(onClick = { onDownloadCloudItem(current) }) {
-                            Icon(Icons.Rounded.Download, contentDescription = "Download from cloud", tint = Color.White)
-                        }
-                    }
-                    IconButton(onClick = { showInfo = !showInfo }) {
-                        Icon(Icons.Rounded.Info, contentDescription = "Info", tint = Color.White)
-                    }
-                }
 
-                if (showInfo) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                // Top overlay bar
+                AnimatedVisibility(
+                    visible = showControls,
+                    enter = slideInVertically { -it } + fadeIn(),
+                    exit = slideOutVertically { -it } + fadeOut(),
+                    modifier = Modifier.align(Alignment.TopCenter)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .statusBarsPadding()
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(current.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("Size: ${Formatters.formatBytes(current.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
-                            Text("Date: ${Formatters.formatTimestamp(current.dateTakenMillis)}", style = MaterialTheme.typography.bodySmall)
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close photo viewer", tint = Color.White)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (current.isCloudOnly) "Storage: Cloud-Only (Telegram Saved Messages)" else "Storage: On Device" + if (current.cloudBackupId.isNotBlank()) " + Backed Up" else "",
-                                style = MaterialTheme.typography.bodySmall
+                                text = current.title,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            if (current.cloudBackupId.isNotBlank()) {
-                                Text("Backup ID: ${current.cloudBackupId}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Lightweight built-in PDF viewer using Android's native [PdfRenderer].
- */
-@Composable
-fun PdfViewerDialog(
-    title: String,
-    file: File,
-    onDismiss: () -> Unit
-) {
-    var pages by remember(file) { mutableStateOf<List<Bitmap>>(emptyList()) }
-    var pageCount by remember(file) { mutableStateOf(0) }
-    var errorMsg by remember(file) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(file) {
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                pfd.use {
-                    val renderer = PdfRenderer(it)
-                    renderer.use { r ->
-                        pageCount = r.pageCount
-                        val limit = r.pageCount.coerceAtMost(25)
-                        val rendered = ArrayList<Bitmap>(limit)
-                        for (i in 0 until limit) {
-                            r.openPage(i).use { page ->
-                                val scale = 1.6f
-                                val w = (page.width * scale).toInt().coerceIn(300, 1440)
-                                val h = (page.height * scale).toInt().coerceIn(300, 2200)
-                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                bmp.eraseColor(android.graphics.Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                rendered += bmp
-                            }
-                        }
-                        pages = rendered
-                    }
-                }
-            }.onFailure { err ->
-                errorMsg = err.message ?: "Unable to render PDF"
-            }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            pages.forEach { if (!it.isRecycled) it.recycle() }
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-        ) {
-            Surface(tonalElevation = 2.dp, color = MaterialTheme.colorScheme.surface) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close PDF")
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (pageCount > 0) {
                             Text(
-                                text = "$pageCount page(s)" + if (pageCount > 25) " (showing first 25)" else "",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "${pagerState.currentPage + 1} / ${items.size} • ${Formatters.formatBytes(current.sizeBytes)}",
+                                color = Color.White.copy(alpha = 0.78f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        IconButton(
+                            onClick = { showInfoSheet = true },
+                            modifier = Modifier.testTag("photo_lightbox_info_button")
+                        ) {
+                            Icon(Icons.Rounded.Info, contentDescription = "Photo EXIF Info", tint = Color.White)
+                        }
+                    }
+                }
+
+                // Bottom quick-action bar
+                AnimatedVisibility(
+                    visible = showControls,
+                    enter = slideInVertically { it } + fadeIn(),
+                    exit = slideOutVertically { it } + fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        IconButton(onClick = { onToggleFavorite(current) }) {
+                            Icon(
+                                imageVector = if (current.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = "Favorite",
+                                tint = if (current.isFavorite) Color(0xFFFF4D6D) else Color.White
+                            )
+                        }
+                        if (current.cloudBackupId.isNotBlank()) {
+                            IconButton(onClick = { onDownloadCloudItem(current) }) {
+                                Icon(Icons.Rounded.Download, contentDescription = "Download from cloud", tint = Color.White)
+                            }
+                        }
+                        IconButton(onClick = { showInfoSheet = true }) {
+                            Icon(Icons.Rounded.CameraAlt, contentDescription = "View EXIF metadata", tint = Color.White)
+                        }
+                    }
+                }
+
+                // Real EXIF & Storage Metadata Sheet
+                if (showInfoSheet) {
+                    var exifInfo by remember(current.key) { mutableStateOf<PhotoExifInfo?>(null) }
+                    LaunchedEffect(current.key) {
+                        exifInfo = withContext(Dispatchers.IO) {
+                            PhotoExifHelper.readPhotoExifInfo(
+                                context = context,
+                                localUri = current.localUri,
+                                fallbackPath = current.thumbnailPath
+                            )
+                        }
+                    }
+
+                    ModalBottomSheet(
+                        onDismissRequest = { showInfoSheet = false },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(bottom = 28.dp)
+                                .testTag("photo_exif_sheet")
+                        ) {
+                            Text(
+                                text = current.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = exifInfo?.dateCaptured?.takeIf { it.isNotBlank() }
+                                    ?: Formatters.formatTimestamp(current.dateTakenMillis),
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                    }
-                }
-            }
-            when {
-                errorMsg != null -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(errorMsg.orEmpty(), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(24.dp))
-                    }
-                }
-                pages.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                }
-                else -> {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp)
-                    ) {
-                        itemsIndexed(pages, key = { idx, _ -> idx }) { idx, bmp ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                tonalElevation = 2.dp,
-                                shadowElevation = 2.dp,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "Page ${idx + 1}",
-                                        contentScale = ContentScale.FillWidth,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Text(
-                                        text = "Page ${idx + 1} of $pageCount",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                    )
+
+                            HorizontalDivider()
+
+                            val ex = exifInfo
+                            if (ex != null && (ex.cameraMakeModel.isNotBlank() || ex.exposureSummary.isNotBlank() || ex.resolutionLabel.isNotBlank())) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(14.dp)
+                                    ) {
+                                        if (ex.cameraMakeModel.isNotBlank()) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    Icons.Rounded.CameraAlt,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Column {
+                                                    Text(ex.cameraMakeModel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                                    if (ex.lensModel.isNotBlank()) {
+                                                        Text(ex.lensModel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (ex.resolutionLabel.isNotBlank()) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    Icons.Rounded.PhotoSizeSelectLarge,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = "${ex.resolutionLabel} • ${ex.megapixelsLabel} • ${Formatters.formatBytes(current.sizeBytes)}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                        }
+                                        if (ex.exposureSummary.isNotBlank()) {
+                                            Text(
+                                                text = ex.exposureSummary,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        if (ex.latitude != null && ex.longitude != null) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    Icons.Rounded.LocationOn,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = String.format(java.util.Locale.US, "%.5f, %.5f", ex.latitude, ex.longitude),
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
+                            } else {
+                                Text(
+                                    text = "File Size: ${Formatters.formatBytes(current.sizeBytes)}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = if (current.isCloudOnly || current.cloudBackupId.isNotBlank()) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = when {
+                                        current.isCloudOnly -> "Stored in Telegram Saved Messages (Cloud-Only)"
+                                        current.cloudBackupId.isNotBlank() -> "On Device + Encrypted Cloud Backup"
+                                        else -> "On Device only"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            if (current.cloudBackupId.isNotBlank()) {
+                                Text(
+                                    text = "Backup ID: ${current.cloudBackupId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -908,83 +1383,7 @@ fun PdfViewerDialog(
     }
 }
 
-/**
- * Scrollable monospace viewer for text, logs, JSON, XML, and source code files (capped safely at 2 MB).
- */
-@Composable
-fun TextCodeViewerDialog(
-    title: String,
-    file: File,
-    onDismiss: () -> Unit
-) {
-    var content by remember(file) { mutableStateOf<String?>(null) }
-    var truncated by remember(file) { mutableStateOf(false) }
 
-    LaunchedEffect(file) {
-        withContext(Dispatchers.IO) {
-            val maxBytes = 2 * 1024 * 1024
-            val len = file.length()
-            truncated = len > maxBytes
-            content = runCatching {
-                file.inputStream().use { ins ->
-                    val buf = ByteArray(len.coerceAtMost(maxBytes.toLong()).toInt())
-                    val read = ins.read(buf)
-                    if (read > 0) String(buf, 0, read, Charsets.UTF_8) else ""
-                }
-            }.getOrElse { "Unable to read text: ${it.message}" }
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-        ) {
-            Surface(tonalElevation = 2.dp, color = MaterialTheme.colorScheme.surface) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close viewer")
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            text = Formatters.formatBytes(file.length()) + if (truncated) " • Previewing first 2 MB" else "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-            if (content == null) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else {
-                Text(
-                    text = content.orEmpty(),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp)
-                )
-            }
-        }
-    }
-}
 
 @Composable
 fun PreparingViewerDialog(

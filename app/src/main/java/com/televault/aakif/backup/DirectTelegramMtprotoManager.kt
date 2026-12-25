@@ -108,6 +108,8 @@ object DirectTelegramMtprotoManager {
 
     private val initMutex = Mutex()
     private val indexMutex = Mutex()
+    private val circuitBreaker = TelegramCircuitBreakerRegistry.shared
+    private val recordLruCache = android.util.LruCache<String, DirectIndexedBackupRecord>(128)
 
     @Volatile
     private var appContext: Context? = null
@@ -144,7 +146,9 @@ object DirectTelegramMtprotoManager {
             if (!f.exists()) return@withContext linkedMapOf()
             runCatching {
                 val list = json.decodeFromString<List<DirectIndexedBackupRecord>>(f.readText())
-                list.associateByTo(linkedMapOf()) { it.backupId }
+                val map = list.associateByTo(linkedMapOf()) { it.backupId }
+                map.values.forEach { rec -> recordLruCache.put(rec.backupId, rec) }
+                map
             }.getOrDefault(linkedMapOf())
         }
     }
@@ -152,9 +156,53 @@ object DirectTelegramMtprotoManager {
     private suspend fun writeLocalIndex(map: Map<String, DirectIndexedBackupRecord>) = indexMutex.withLock {
         withContext(Dispatchers.IO) {
             runCatching {
-                indexFile().writeText(json.encodeToString(map.values.toList()))
+                val target = indexFile()
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, "${target.name}.tmp")
+                tmp.writeText(json.encodeToString(map.values.toList()))
+                if (target.exists()) target.delete()
+                tmp.renameTo(target)
+                recordLruCache.evictAll()
+                map.values.forEach { rec -> recordLruCache.put(rec.backupId, rec) }
             }
         }
+    }
+
+    /**
+     * Checks local LRU + persisted Saved Messages index for an already uploaded part or manifest
+     * matching [backupId], [partIndex], and [encryptedSha256] so retries remain strictly idempotent.
+     */
+    suspend fun findUploadedMessageByChecksum(
+        backupId: String,
+        encryptedSha256: String,
+        partIndex: Int
+    ): TelegramUploadPartResponse? {
+        if (backupId.isBlank() || encryptedSha256.isBlank()) return null
+        val cached = recordLruCache.get(backupId) ?: readLocalIndex()[backupId] ?: return null
+        if (partIndex == 0) {
+            if (cached.manifestMessageId > 0L && cached.plainArchiveSha256.equals(encryptedSha256, ignoreCase = true)) {
+                return TelegramUploadPartResponse(
+                    ok = true,
+                    fileId = cached.manifestFileId.ifBlank { "msg_${cached.manifestMessageId}" },
+                    messageId = cached.manifestMessageId,
+                    fileSize = cached.totalEncryptedBytes,
+                    peer = "Saved Messages"
+                )
+            }
+            return null
+        }
+        val existingPart = cached.parts.firstOrNull { p ->
+            p.partIndex == partIndex &&
+                p.telegramMessageId > 0L &&
+                p.encryptedSha256.equals(encryptedSha256, ignoreCase = true)
+        } ?: return null
+        return TelegramUploadPartResponse(
+            ok = true,
+            fileId = existingPart.telegramFileId.ifBlank { "msg_${existingPart.telegramMessageId}" },
+            messageId = existingPart.telegramMessageId,
+            fileSize = existingPart.encryptedSizeBytes,
+            peer = "Saved Messages"
+        )
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -280,6 +328,7 @@ object DirectTelegramMtprotoManager {
         payloadJson: String,
         timeoutMs: Long = 120_000L
     ): String {
+        circuitBreaker.ensureCanExecute()
         ensureBridgeInitialized()
         val reqId = "rpc_" + UUID.randomUUID().toString().replace("-", "")
         val deferred = CompletableDeferred<String>()
@@ -294,9 +343,15 @@ object DirectTelegramMtprotoManager {
                     null
                 )
             }
-            return withTimeout(timeoutMs) {
+            val result = withTimeout(timeoutMs) {
                 deferred.await()
             }
+            circuitBreaker.recordSuccess()
+            return result
+        } catch (err: Throwable) {
+            circuitBreaker.recordFailure(err)
+            DiagnosticLogBuffer.recordWarn("MTPROTO", "RPC_${method.uppercase()}_ERR", err.message ?: "RPC failed")
+            throw err
         } finally {
             pendingRpcCalls.remove(reqId)
         }
@@ -509,6 +564,21 @@ object DirectTelegramMtprotoManager {
         require(sessionString.isNotBlank()) { "Telegram account is not signed in. Please sign in first." }
         require(file.exists()) { "Backup part file missing: ${file.name}" }
 
+        // Idempotency guard: if this exact backup part (BACKUP_ID + PART_NUMBER + SHA256)
+        // is already indexed in Saved Messages, reuse the existing message ID cleanly.
+        val preMeta = SavedMessagesCaptionFormatter.parseCaptionMetadata(captionText)
+        val preBackupId = preMeta["BACKUP_ID"].orEmpty()
+        val prePartNum = preMeta["PART_NUMBER"]?.toIntOrNull() ?: if (preMeta["FILE_ID"] == "MANIFEST") 0 else -1
+        val preChecksum = preMeta["SHA256_CHECKSUM"] ?: preMeta["CHECKSUM"].orEmpty()
+        if (preBackupId.isNotBlank() && prePartNum >= 0 && preChecksum.isNotBlank()) {
+            findUploadedMessageByChecksum(preBackupId, preChecksum, prePartNum)?.let { existing ->
+                val totalSize = file.length()
+                onBytesSent(totalSize, totalSize)
+                DiagnosticLogBuffer.recordInfo("UPLOAD", "IDEMPOTENT_HIT", "Reused existing uploaded part #$prePartNum")
+                return@runCatching existing
+            }
+        }
+
         val totalSize = file.length()
         onBytesSent(0L, totalSize)
 
@@ -646,13 +716,15 @@ object DirectTelegramMtprotoManager {
         require(sessionString.isNotBlank()) { "Telegram account is not signed in." }
         val indexMap = readLocalIndex()
 
-        // Reconcile with live Saved Messages history via MTProto so cross-device backups appear automatically
+        // Reconcile with live Saved Messages history via MTProto with strict 15s metadata timeout
+        // and 50-item batch checkpointing so UI & local index stay fast.
         runCatching {
             val reqJson = "{\"sessionString\":${json.encodeToString(sessionString)},\"limit\":100}"
-            val raw = invokeJsRpc("scanSavedMessagesHistory", reqJson, timeoutMs = 45_000L)
+            val raw = invokeJsRpc("scanSavedMessagesHistory", reqJson, timeoutMs = 15_000L)
             val arr = json.parseToJsonElement(raw).jsonArray
             var changed = false
-            for (el in arr) {
+            arr.chunked(50).forEach { batch ->
+                for (el in batch) {
                 val item = el.jsonObject
                 val msgId = item["messageId"]?.jsonPrimitive?.longOrNull ?: continue
                 val caption = item["caption"]?.jsonPrimitive?.content.orEmpty()
@@ -663,6 +735,7 @@ object DirectTelegramMtprotoManager {
                 if (!caption.contains("BACKUP_ID:")) continue
                 val meta = SavedMessagesCaptionFormatter.parseCaptionMetadata(caption)
                 val bId = meta["BACKUP_ID"] ?: continue
+                if (bId == SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID) continue
                 val rawCat = meta["CATEGORY"].orEmpty()
                 val catId = rawCat.substringAfterLast('(', "").substringBefore(')', "").ifBlank { rawCat }
                 val libCat = SavedMessagesLibraryCategory.fromId(catId)
@@ -727,6 +800,11 @@ object DirectTelegramMtprotoManager {
                     indexMap[bId] = next
                     changed = true
                 }
+                }
+                if (changed) {
+                    writeLocalIndex(indexMap)
+                    changed = false
+                }
             }
             if (changed) {
                 writeLocalIndex(indexMap)
@@ -759,6 +837,48 @@ object DirectTelegramMtprotoManager {
                     verificationStatus = rec.verificationStatus
                 )
             }
+    }
+
+    /**
+     * Scans recent Saved Messages for the newest TeleVault Master Index (`TV_MASTER_INDEX` / `.tvidx`)
+     * so a new phone can auto-detect and restore its encrypted vault index right after Telegram login.
+     */
+    suspend fun findMasterIndexInSavedMessages(
+        sessionString: String
+    ): Result<DetectedMasterIndexInfo?> = runCatching {
+        require(sessionString.isNotBlank()) { "Telegram account is not signed in." }
+        val reqJson = "{\"sessionString\":${json.encodeToString(sessionString)},\"limit\":100}"
+        val raw = invokeJsRpc("scanSavedMessagesHistory", reqJson, timeoutMs = 15_000L)
+        val arr = json.parseToJsonElement(raw).jsonArray
+        var newest: DetectedMasterIndexInfo? = null
+        for (el in arr) {
+            val item = el.jsonObject
+            val msgId = item["messageId"]?.jsonPrimitive?.longOrNull ?: continue
+            val caption = item["caption"]?.jsonPrimitive?.content.orEmpty()
+            val docName = item["fileName"]?.jsonPrimitive?.content.orEmpty()
+            val docSize = item["fileSize"]?.jsonPrimitive?.longOrNull ?: 0L
+            val msgDateSec = item["dateSec"]?.jsonPrimitive?.longOrNull ?: 0L
+
+            val isMasterIndex = caption.contains(SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID) ||
+                caption.contains("TELEVAULT_MASTER_INDEX") ||
+                docName.endsWith(".tvidx", ignoreCase = true)
+            if (!isMasterIndex) continue
+
+            val meta = SavedMessagesCaptionFormatter.parseCaptionMetadata(caption)
+            val candidate = DetectedMasterIndexInfo(
+                messageId = msgId,
+                fileId = "msg_$msgId",
+                fileName = docName.ifBlank { "televault_master_index.tvidx" },
+                fileSize = meta["FILE_SIZE"]?.toLongOrNull() ?: docSize,
+                timestampMillis = msgDateSec * 1000L,
+                entryCount = meta["ENTRY_COUNT"]?.toIntOrNull() ?: 0,
+                deviceId = meta["DEVICE_ID"].orEmpty()
+            )
+            if (newest == null || candidate.messageId > newest.messageId) {
+                newest = candidate
+            }
+        }
+        newest
     }
 
     suspend fun searchSavedMessagesByBackupId(
@@ -886,7 +1006,7 @@ object DirectTelegramMtprotoManager {
                     append("{\"sessionString\":${json.encodeToString(sessionString)},")
                     append("\"messageIds\":${json.encodeToString(msgIds)}}")
                 }
-                runCatching { invokeJsRpc("deleteSavedMessages", reqJson, timeoutMs = 45_000L) }
+                runCatching { invokeJsRpc("deleteSavedMessages", reqJson, timeoutMs = 15_000L) }
             }
         }
     }

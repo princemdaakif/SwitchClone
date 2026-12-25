@@ -16,14 +16,27 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -468,23 +481,47 @@ fun SmartRestorePickerDialog(
         CloudBackupCategory.entries.filter { it.id in manifest.categoriesIncluded }.toSet()
     }
     var selectedCats by remember(manifest) { mutableStateOf(includedCats) }
-    var fileMode by remember { mutableStateOf(false) }
+    var fileMode by remember(manifest) { mutableStateOf(includedCats.isEmpty() && manifest.entries.isNotEmpty()) }
     var fileQuery by remember { mutableStateOf("") }
     var selectedEntries by remember(manifest) { mutableStateOf<Set<String>>(emptySet()) }
 
+    val statsByCat = remember(manifest.entries) {
+        manifest.entries.groupBy { it.categoryId }.mapValues { (_, list) ->
+            list.size to list.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        }
+    }
     val visibleEntries = remember(manifest, fileQuery) {
-        if (fileQuery.isBlank()) manifest.entries
-        else manifest.entries.filter { it.displayName.contains(fileQuery, ignoreCase = true) }
+        val q = fileQuery.trim()
+        if (q.isBlank()) manifest.entries
+        else manifest.entries.filter {
+            it.displayName.contains(q, ignoreCase = true) ||
+                it.categoryId.contains(q, ignoreCase = true) ||
+                it.zipEntryPath.contains(q, ignoreCase = true)
+        }
     }
     val libCat = remember(manifest.libraryCategoryId) {
         SavedMessagesLibraryCategory.fromId(manifest.libraryCategoryId)
+    }
+
+    val selectedScopeCount = if (fileMode) {
+        selectedEntries.size
+    } else {
+        manifest.entries.count { entry -> selectedCats.any { it.id == entry.categoryId } }
+            .takeIf { it > 0 } ?: selectedCats.size
+    }
+    val selectedScopeBytes = if (fileMode) {
+        manifest.entries.filter { it.zipEntryPath in selectedEntries }.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    } else {
+        manifest.entries.filter { entry -> selectedCats.any { it.id == entry.categoryId } }
+            .sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            .takeIf { it > 0L } ?: manifest.plainArchiveSizeBytes
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Smart Restore from Saved Messages", fontWeight = FontWeight.Bold)
+                Text("Restore Picker", fontWeight = FontWeight.Bold)
                 Text(
                     "${libCat.displayTitle} • ${manifest.deviceModel} • ${Formatters.formatTimestamp(manifest.createdAtMillis)}",
                     style = MaterialTheme.typography.bodySmall,
@@ -511,14 +548,28 @@ fun SmartRestorePickerDialog(
                     OutlinedTextField(
                         value = fileQuery,
                         onValueChange = { fileQuery = it },
-                        placeholder = { Text("Search backup files...") },
+                        placeholder = { Text("Search files, apps, or paths...") },
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("restore_picker_search")
                     )
-                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = { selectedEntries = selectedEntries + visibleEntries.map { it.zipEntryPath } }
+                        ) { Text("Select Matching (${visibleEntries.size})") }
+                        if (selectedEntries.isNotEmpty()) {
+                            TextButton(onClick = { selectedEntries = emptySet() }) { Text("Clear") }
+                        }
+                    }
+                    LazyColumn(modifier = Modifier.heightIn(max = 240.dp)) {
                         items(visibleEntries, key = { "${it.zipEntryPath}_${it.displayName}" }) { entry ->
                             val checked = entry.zipEntryPath in selectedEntries
+                            val icon = restoreCategoryIcon(entry.categoryId)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -530,21 +581,36 @@ fun SmartRestorePickerDialog(
                                         else selectedEntries + entry.zipEntryPath
                                     }
                                 )
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(entry.displayName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                                    Text(Formatters.formatBytes(entry.sizeBytes), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        "${Formatters.formatBytes(entry.sizeBytes)} • ${entry.categoryId.lowercase().replace('_', ' ')}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
                     }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { selectedCats = includedCats }) { Text("Select All Supported") }
+                        TextButton(onClick = { selectedCats = includedCats }) { Text("Select All") }
                         TextButton(onClick = { selectedCats = emptySet() }) { Text("Clear") }
                     }
-                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                    LazyColumn(modifier = Modifier.heightIn(max = 240.dp)) {
                         items(includedCats.toList(), key = { it.id }) { cat ->
                             val checked = cat in selectedCats
+                            val catStats = statsByCat[cat.id]
+                            val countSuffix = if (catStats != null) {
+                                " • ${catStats.first} item(s) • ${Formatters.formatBytes(catStats.second)}"
+                            } else ""
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -555,13 +621,42 @@ fun SmartRestorePickerDialog(
                                         selectedCats = if (checked) selectedCats - cat else selectedCats + cat
                                     }
                                 )
+                                Icon(
+                                    imageVector = restoreCategoryIcon(cat.id),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(cat.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = "${cat.title}$countSuffix",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
                                     Text(cat.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
                     }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if ((fileMode && selectedEntries.isEmpty()) || (!fileMode && selectedCats.isEmpty())) {
+                            "Select categories or individual files to restore"
+                        } else {
+                            "Selected: $selectedScopeCount item(s) • ${Formatters.formatBytes(selectedScopeBytes)}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
                 }
             }
         },
@@ -582,6 +677,30 @@ fun SmartRestorePickerDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+private fun restoreCategoryIcon(categoryId: String) = when (categoryId.lowercase()) {
+    CloudBackupCategory.PHOTOS.id -> Icons.Rounded.PhotoLibrary
+    CloudBackupCategory.VIDEOS.id -> Icons.Rounded.VideoLibrary
+    CloudBackupCategory.MUSIC.id, CloudBackupCategory.AUDIO_RECORDINGS.id -> Icons.Rounded.MusicNote
+    CloudBackupCategory.PDFS.id -> Icons.Rounded.PictureAsPdf
+    CloudBackupCategory.DOCUMENTS.id, CloudBackupCategory.CUSTOM_FILES.id -> Icons.Rounded.Description
+    CloudBackupCategory.ARCHIVES.id -> Icons.Rounded.FolderZip
+    CloudBackupCategory.DOWNLOADS.id -> Icons.Rounded.Download
+    CloudBackupCategory.SAF_FOLDERS.id -> Icons.Rounded.Folder
+    CloudBackupCategory.CONTACTS.id -> Icons.Rounded.Contacts
+    CloudBackupCategory.CALL_LOGS.id -> Icons.Rounded.Call
+    CloudBackupCategory.SMS.id -> Icons.Rounded.Sms
+    CloudBackupCategory.APPS_LIST.id, CloudBackupCategory.APPS_APK.id, CloudBackupCategory.APPS_DATA.id -> Icons.Rounded.Apps
+    CloudBackupCategory.SYSTEM_SETTINGS.id,
+    CloudBackupCategory.DISPLAY_SETTINGS.id,
+    CloudBackupCategory.SOUND_SETTINGS.id,
+    CloudBackupCategory.LANGUAGE_REGION.id,
+    CloudBackupCategory.ACCESSIBILITY.id,
+    CloudBackupCategory.WALLPAPER.id,
+    CloudBackupCategory.WIFI_CONFIG.id,
+    CloudBackupCategory.DEVICE_INFO.id -> Icons.Rounded.Settings
+    else -> Icons.AutoMirrored.Rounded.InsertDriveFile
 }
 
 @Composable

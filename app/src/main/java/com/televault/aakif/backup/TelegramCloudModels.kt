@@ -230,6 +230,28 @@ object SavedMessagesCaptionFormatter {
         }
     }
 
+    fun formatMasterIndexCaption(
+        deviceId: String,
+        totalEntries: Int,
+        fileSizeBytes: Long,
+        backupDateUtc: String = formatUtcDate(System.currentTimeMillis())
+    ): String = buildString {
+        appendLine("${SavedMessagesLibraryCategory.TELEVAULT_BACKUPS.displayTitle} | 📌 Pinned Master Index")
+        appendLine("#TeleVault #TeleVault_Master_Index #TV_MASTER_INDEX")
+        appendLine("BACKUP_ID: $MASTER_INDEX_BACKUP_ID")
+        appendLine("CATEGORY: TELEVAULT_MASTER_INDEX")
+        appendLine("ORIGINAL_FILENAME: televault_master_index.tvidx")
+        appendLine("FILE_NAME: televault_master_index.tvidx")
+        appendLine("FILE_ID: MASTER_INDEX")
+        appendLine("ENTRY_COUNT: $totalEntries")
+        appendLine("FILE_SIZE: $fileSizeBytes")
+        appendLine("BACKUP_DATE: $backupDateUtc")
+        appendLine("DEVICE_ID: $deviceId")
+        append("STATUS: PINNED_INDEX")
+    }
+
+    const val MASTER_INDEX_BACKUP_ID = "TV_MASTER_INDEX"
+
     fun parseCaptionMetadata(caption: String): Map<String, String> {
         val map = linkedMapOf<String, String>()
         caption.lineSequence().forEach { line ->
@@ -245,6 +267,17 @@ object SavedMessagesCaptionFormatter {
         return map
     }
 }
+
+@Serializable
+data class DetectedMasterIndexInfo(
+    val messageId: Long,
+    val fileId: String,
+    val fileName: String,
+    val fileSize: Long,
+    val timestampMillis: Long,
+    val entryCount: Int = 0,
+    val deviceId: String = ""
+)
 
 enum class TelegramMtprotoAuthStage {
     PHONE_ENTRY,
