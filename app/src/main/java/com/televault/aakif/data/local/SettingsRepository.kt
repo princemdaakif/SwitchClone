@@ -69,7 +69,7 @@ data class AppSettings(
     val cloudScheduleMinute: Int = 0,
     val cloudChargingOnly: Boolean = false,
     val cloudBatteryNotLow: Boolean = true,
-    val telegramChunkPreset: TelegramChunkPreset = TelegramChunkPreset.SAFE_16MB,
+    val telegramChunkPreset: TelegramChunkPreset = TelegramChunkPreset.MTPROTO_MAX_1900MB,
     val backupNotificationsEnabled: Boolean = true,
     val sealedSchedulePassphrase: String = "",
     val backupPasswordSaltHex: String = "",
@@ -248,8 +248,13 @@ class SettingsRepository(private val context: Context) {
             .getOrDefault(AppLanguage.SYSTEM)
         val scheduleMode = runCatching { BackupScheduleMode.valueOf(prefs[Keys.CLOUD_SCHEDULE] ?: BackupScheduleMode.OFF.name) }
             .getOrDefault(BackupScheduleMode.OFF)
-        val chunkPreset = runCatching { TelegramChunkPreset.valueOf(prefs[Keys.TG_CHUNK_PRESET] ?: TelegramChunkPreset.SAFE_16MB.name) }
-            .getOrDefault(TelegramChunkPreset.SAFE_16MB)
+        val rawChunkName = prefs[Keys.TG_CHUNK_PRESET]
+        val chunkPreset = if (rawChunkName.isNullOrBlank() || rawChunkName == TelegramChunkPreset.SAFE_16MB.name) {
+            TelegramChunkPreset.MTPROTO_MAX_1900MB
+        } else {
+            runCatching { TelegramChunkPreset.valueOf(rawChunkName) }
+                .getOrDefault(TelegramChunkPreset.MTPROTO_MAX_1900MB)
+        }
         val photoSchedule = runCatching {
             PhotoBackupSchedule.valueOf(prefs[Keys.PHOTO_BACKUP_SCHEDULE] ?: PhotoBackupSchedule.OFF.name)
         }.getOrDefault(PhotoBackupSchedule.OFF)

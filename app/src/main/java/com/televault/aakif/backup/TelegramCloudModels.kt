@@ -310,10 +310,11 @@ enum class BackupScheduleMode(val label: String, val intervalHours: Long) {
 }
 
 enum class TelegramChunkPreset(val label: String, val sizeBytes: Long, val note: String) {
-    SAFE_16MB("16 MB (Mobile Safe)", 16L * 1024L * 1024L, "Fast per-part upload & resume over mobile data in Saved Messages"),
-    BOT_MAX_19MB("32 MB (Balanced)", 32L * 1024L * 1024L, "Balanced multipart chunk size for everyday Saved Messages backups"),
+    MTPROTO_MAX_1900MB("1.9 GB (Telegram Max)", 1900L * 1024L * 1024L, "Maximum Telegram file size per part — splits only files larger than 1.9 GB"),
+    LOCAL_512MB("512 MB (Large Chunk)", 512L * 1024L * 1024L, "Large MTProto chunks for multi-gigabyte 4K videos & full backups"),
     LOCAL_128MB("128 MB (High-Speed Wi-Fi)", 128L * 1024L * 1024L, "Fast large-archive streaming to Telegram Saved Messages"),
-    LOCAL_512MB("512 MB (MTProto Max Chunk)", 512L * 1024L * 1024L, "Large MTProto chunks for multi-gigabyte 4K videos & full backups")
+    BOT_MAX_19MB("32 MB (Balanced)", 32L * 1024L * 1024L, "Balanced multipart chunk size for everyday Saved Messages backups"),
+    SAFE_16MB("16 MB (Mobile Safe)", 16L * 1024L * 1024L, "Smaller parts for frequent resume over unstable mobile data")
 }
 
 enum class CloudTransferStage(val label: String) {

@@ -71,6 +71,22 @@ import { StringSession } from "teleproto/sessions";
     return btoa(binary);
   }
 
+  function base64ToUint8(b64) {
+    const binary = atob(b64);
+    const len = binary.length;
+    const out = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function toMtprotoBytes(u8) {
+    return typeof Buffer !== "undefined" && typeof Buffer.from === "function"
+      ? Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength)
+      : u8;
+  }
+
   async function ensureClient(sessionString, apiIdOverride, apiHashOverride) {
     const nextApiId = Number(apiIdOverride) > 0 ? Number(apiIdOverride) : activeApiId || DEFAULT_API_ID;
     const nextApiHash = (apiHashOverride && String(apiHashOverride).trim()) ? String(apiHashOverride).trim() : (activeApiHash || DEFAULT_API_HASH);
@@ -307,43 +323,116 @@ import { StringSession } from "teleproto/sessions";
     async uploadSavedMessagesDocument(params) {
       const client = await ensureClient(params.sessionString);
       const uploadId = String(params.uploadId || "");
-      const resp = await fetch("https://web.telegram.org/__televault_local_part__/" + uploadId);
-      if (!resp.ok) {
-        throw new Error("Unable to read local backup part for upload (" + resp.status + ")");
-      }
-      const arrayBuf = await resp.arrayBuffer();
-      const rawBytes = new Uint8Array(arrayBuf);
-      const totalBytes = rawBytes.byteLength;
       const partFileName = String(params.fileName || "backup.part");
       const caption = String(params.caption || "");
+      const declaredSize = Number(params.fileSize || 0);
+      const hasSliceBridge =
+        globalThis.TeleVaultNativeBridge &&
+        typeof globalThis.TeleVaultNativeBridge.readLocalPartSlice === "function";
 
+      const MTPROTO_PART_SIZE = 524288; // 512 KB (Telegram MTProto maximum sub-part size)
+      const BIG_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
+
+      let totalBytes = declaredSize;
       const emitProgress = (sentBytes) => {
         try {
           if (
             globalThis.TeleVaultNativeBridge &&
             typeof globalThis.TeleVaultNativeBridge.onUploadProgress === "function"
           ) {
-            const clamped = Math.max(0, Math.min(totalBytes, Math.round(sentBytes)));
-            globalThis.TeleVaultNativeBridge.onUploadProgress(uploadId, clamped, totalBytes);
+            const clamped = Math.max(0, Math.min(totalBytes || sentBytes, Math.round(sentBytes)));
+            globalThis.TeleVaultNativeBridge.onUploadProgress(uploadId, clamped, totalBytes || clamped);
           }
         } catch (_) {}
       };
 
-      emitProgress(0);
+      let inputFile;
+      if (hasSliceBridge && declaredSize > 0) {
+        const isBig = totalBytes > BIG_FILE_THRESHOLD;
+        const totalParts = Math.max(1, Math.ceil(totalBytes / MTPROTO_PART_SIZE));
+        const fileId = helpers.generateRandomLong(true);
+        emitProgress(0);
 
-      const CustomFileCtor = teleprotoClient && teleprotoClient.uploads && teleprotoClient.uploads.CustomFile;
-      const uploadSource = CustomFileCtor
-        ? new CustomFileCtor(partFileName, totalBytes, "", rawBytes)
-        : new File([arrayBuf], partFileName, { type: "application/octet-stream" });
+        let sentBytes = 0;
+        for (let partIdx = 0; partIdx < totalParts; partIdx++) {
+          const offset = partIdx * MTPROTO_PART_SIZE;
+          const wantedLen = Math.min(MTPROTO_PART_SIZE, totalBytes - offset);
+          const b64 = globalThis.TeleVaultNativeBridge.readLocalPartSlice(uploadId, offset, wantedLen);
+          if (!b64) {
+            throw new Error("Unable to read backup part slice at offset " + offset);
+          }
+          const sliceU8 = base64ToUint8(b64);
+          const payloadBytes = toMtprotoBytes(sliceU8);
 
-      const inputFile = await client.uploadFile({
-        file: uploadSource,
-        workers: 1,
-        onProgress: (fraction) => {
-          const pct = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
-          emitProgress(pct * totalBytes);
+          let uploaded = false;
+          let lastErr = null;
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+              const req = isBig
+                ? new Api.upload.SaveBigFilePart({
+                    fileId,
+                    filePart: partIdx,
+                    fileTotalParts: totalParts,
+                    bytes: payloadBytes
+                  })
+                : new Api.upload.SaveFilePart({
+                    fileId,
+                    filePart: partIdx,
+                    bytes: payloadBytes
+                  });
+              await client.invoke(req);
+              uploaded = true;
+              break;
+            } catch (err) {
+              lastErr = err;
+              if (attempt < 3) {
+                await new Promise((r) => setTimeout(r, 800 * attempt));
+              }
+            }
+          }
+          if (!uploaded) {
+            throw lastErr || new Error("Failed to upload MTProto part " + (partIdx + 1) + "/" + totalParts);
+          }
+          sentBytes += sliceU8.byteLength;
+          emitProgress(sentBytes);
         }
-      });
+
+        inputFile = isBig
+          ? new Api.InputFileBig({
+              id: fileId,
+              parts: totalParts,
+              name: partFileName
+            })
+          : new Api.InputFile({
+              id: fileId,
+              parts: totalParts,
+              name: partFileName,
+              md5Checksum: ""
+            });
+      } else {
+        const resp = await fetch("https://web.telegram.org/__televault_local_part__/" + uploadId);
+        if (!resp.ok) {
+          throw new Error("Unable to read local backup part for upload (" + resp.status + ")");
+        }
+        const arrayBuf = await resp.arrayBuffer();
+        const rawBytes = new Uint8Array(arrayBuf);
+        totalBytes = rawBytes.byteLength;
+        emitProgress(0);
+
+        const CustomFileCtor = teleprotoClient && teleprotoClient.uploads && teleprotoClient.uploads.CustomFile;
+        const uploadSource = CustomFileCtor
+          ? new CustomFileCtor(partFileName, totalBytes, "", rawBytes)
+          : new File([arrayBuf], partFileName, { type: "application/octet-stream" });
+
+        inputFile = await client.uploadFile({
+          file: uploadSource,
+          workers: 1,
+          onProgress: (fraction) => {
+            const pct = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
+            emitProgress(pct * totalBytes);
+          }
+        });
+      }
 
       const sendMediaRequest = new Api.messages.SendMedia({
         peer: "me",
@@ -435,6 +524,34 @@ import { StringSession } from "teleproto/sessions";
       }
       if (!targetMsg || !targetMsg.media) {
         throw new Error("Backup part message #" + targetMsgId + " not found in Saved Messages.");
+      }
+
+      let totalDownloaded = offsetBytes;
+      if (typeof client.iterDownload === "function") {
+        const dlOpts = { requestSize: 524288 };
+        if (offsetBytes > 0 && typeof helpers.returnBigInt === "function") {
+          dlOpts.offset = helpers.returnBigInt(offsetBytes);
+        }
+        const bridgeStep = 131072;
+        let skipRemaining = (offsetBytes > 0 && !dlOpts.offset) ? offsetBytes : 0;
+        for await (const chunk of client.iterDownload(targetMsg, dlOpts)) {
+          if (!chunk) continue;
+          let u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+          if (skipRemaining > 0) {
+            if (u8.length <= skipRemaining) {
+              skipRemaining -= u8.length;
+              continue;
+            }
+            u8 = u8.subarray(skipRemaining);
+            skipRemaining = 0;
+          }
+          for (let pos = 0; pos < u8.length; pos += bridgeStep) {
+            const sub = u8.subarray(pos, Math.min(pos + bridgeStep, u8.length));
+            globalThis.TeleVaultNativeBridge.onDownloadChunk(params.downloadId, uint8ToBase64(sub));
+          }
+          totalDownloaded += u8.length;
+        }
+        return { downloadedBytes: totalDownloaded };
       }
 
       const downloaded = await client.downloadMedia(targetMsg, {});

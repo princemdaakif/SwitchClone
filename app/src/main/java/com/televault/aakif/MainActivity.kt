@@ -1243,6 +1243,34 @@ private fun TeleVaultAppRoot(
                                 }
                             }
                         },
+                        onBulkBackup = { items ->
+                            val uris = items.mapNotNull { item ->
+                                item.localUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                            }
+                            if (uris.isNotEmpty()) {
+                                if (!settings.telegramLinked) {
+                                    showTelegramConnectDialog = true
+                                } else {
+                                    val pw = viewModel.resolveSavedVaultPassword()
+                                    if (pw.isNotBlank()) {
+                                        viewModel.bulkBackupUris(uris, pw)
+                                    } else {
+                                        viewModel.setPickedCloudFiles(uris)
+                                        pendingSingleFileUploadUri = if (uris.size == 1) uris.first() else null
+                                        showBackupPasswordDialog = true
+                                    }
+                                }
+                            }
+                        },
+                        onBulkDelete = { items ->
+                            val localUris = items.mapNotNull { item ->
+                                item.localUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                            }
+                            viewModel.deleteGalleryCloudCopies(items)
+                            if (localUris.isNotEmpty()) {
+                                requestDeleteOriginalGalleryUris(localUris)
+                            }
+                        },
                         cloudProgress = cloudProgress
                     )
                 }
@@ -1305,6 +1333,26 @@ private fun TeleVaultAppRoot(
                                 viewModel.bulkDownloadCloudEntries(list, pw)
                             } else if (list.isNotEmpty()) {
                                 pendingVaultPasswordAction = list.first() to true
+                            }
+                        },
+                        onBulkUploadLocalItems = { items ->
+                            val uris = items.map { item ->
+                                if (item.contentUri.isNotBlank()) Uri.parse(item.contentUri)
+                                else Uri.fromFile(File(item.path))
+                            }
+                            if (uris.isNotEmpty()) {
+                                if (!settings.telegramLinked) {
+                                    showTelegramConnectDialog = true
+                                } else {
+                                    val pw = viewModel.resolveSavedVaultPassword()
+                                    if (pw.isNotBlank()) {
+                                        viewModel.bulkBackupUris(uris, pw)
+                                    } else {
+                                        viewModel.setPickedCloudFiles(uris)
+                                        pendingSingleFileUploadUri = if (uris.size == 1) uris.first() else null
+                                        showBackupPasswordDialog = true
+                                    }
+                                }
                             }
                         },
                         initialSource = filesInitialSource,

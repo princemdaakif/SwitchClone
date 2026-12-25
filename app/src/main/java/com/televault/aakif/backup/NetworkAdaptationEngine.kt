@@ -26,6 +26,7 @@ object NetworkAdaptationEngine {
     const val CHUNK_8MB = 8L * 1024L * 1024L
     const val CHUNK_16MB = 16L * 1024L * 1024L
     const val CHUNK_32MB = 32L * 1024L * 1024L
+    const val CHUNK_1900MB = 1900L * 1024L * 1024L
 
     private const val SLOW_LINK_KBPS_THRESHOLD = 2_500
     private const val SLOW_EWMA_BYTES_PER_SEC = 350_000L
@@ -57,7 +58,7 @@ object NetworkAdaptationEngine {
         context: Context,
         mode: NetworkPerformanceMode,
         lowDataMode: Boolean,
-        requestedChunkBytes: Long = CHUNK_16MB,
+        requestedChunkBytes: Long = CHUNK_1900MB,
         configuredStreams: Int = 3
     ): AdaptiveTransferProfile {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -91,9 +92,18 @@ object NetworkAdaptationEngine {
         isMetered: Boolean,
         downstreamKbps: Int,
         ewmaThroughputBytesPerSec: Long,
-        requestedChunkBytes: Long = CHUNK_16MB,
+        requestedChunkBytes: Long = CHUNK_1900MB,
         configuredStreams: Int = 3
     ): AdaptiveTransferProfile {
+        // Respect user-requested Telegram split size up to 1.9 GB (1900 MB).
+        // Never secretly chop files into 2 MB spam parts — adapt stream concurrency instead.
+        val desiredChunk = requestedChunkBytes.coerceIn(CHUNK_16MB, CHUNK_1900MB)
+        val chunkLabel = if (desiredChunk >= 1024L * 1024L * 1024L) {
+            "%.1f GB".format(desiredChunk / (1024.0 * 1024.0 * 1024.0))
+        } else {
+            "${desiredChunk / (1024L * 1024L)} MB"
+        }
+
         if (lowDataMode) {
             return AdaptiveTransferProfile(
                 chunkSizeBytes = CHUNK_2MB,
@@ -116,24 +126,22 @@ object NetworkAdaptationEngine {
         val slowMeasured = ewmaThroughputBytesPerSec in 1L..SLOW_EWMA_BYTES_PER_SEC
         val slowLinkCap = downstreamKbps in 1..SLOW_LINK_KBPS_THRESHOLD
         if (isMetered || !isWifi || slowMeasured || slowLinkCap) {
-            val chunk = if (slowMeasured || slowLinkCap) CHUNK_2MB else CHUNK_4MB
             return AdaptiveTransferProfile(
-                chunkSizeBytes = chunk,
+                chunkSizeBytes = desiredChunk,
                 parallelStreams = 1,
                 prefetchAheadChunks = 1,
                 isSlowLink = true,
-                reason = "Weak/metered network detected (${chunk / (1024 * 1024)} MB chunks, 1 stream)"
+                reason = "Metered/cellular link ($chunkLabel Telegram parts, 1 steady stream)"
             )
         }
 
-        val fastChunk = requestedChunkBytes.coerceIn(CHUNK_16MB, CHUNK_32MB)
         val streams = configuredStreams.coerceIn(2, 4)
         return AdaptiveTransferProfile(
-            chunkSizeBytes = fastChunk,
+            chunkSizeBytes = desiredChunk,
             parallelStreams = streams,
             prefetchAheadChunks = 3,
             isSlowLink = false,
-            reason = "Fast Wi-Fi (${fastChunk / (1024 * 1024)} MB chunks, $streams streams)"
+            reason = "Fast Wi-Fi ($chunkLabel Telegram parts, $streams streams)"
         )
     }
 }

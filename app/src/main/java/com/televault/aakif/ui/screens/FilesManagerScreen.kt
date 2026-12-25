@@ -181,6 +181,7 @@ fun FilesManagerScreen(
     onBulkMoveToLocked: (List<CloudVaultEntryEntity>) -> Unit = { list -> list.forEach(onMoveToLocked) },
     onBulkToggleFavorite: (List<CloudVaultEntryEntity>) -> Unit = { list -> list.forEach(onToggleCloudFavorite) },
     onBulkDownloadCloudEntries: (List<CloudVaultEntryEntity>) -> Unit = { list -> list.firstOrNull()?.let(onDownloadCloudEntry) },
+    onBulkUploadLocalItems: (List<LocalStorageItem>) -> Unit = { list -> list.firstOrNull()?.let(onUploadLocalFile) },
     initialSource: FileManagerSource? = null,
     initialCategory: FileCategoryFilter? = null,
     initialNavNonce: Int = 0,
@@ -1100,23 +1101,22 @@ fun FilesManagerScreen(
                             modifier = Modifier.testTag("bulk_trash_button")
                         )
                     } else {
-                        if (selectedLocalEntries.size == 1 && !selectedLocalEntries.first().isDirectory) {
+                        val selectedFiles = selectedLocalEntries.filter { !it.isDirectory }
+                        if (selectedFiles.isNotEmpty()) {
                             BulkActionPill(
                                 icon = Icons.Rounded.CloudUpload,
-                                label = "Upload",
+                                label = if (selectedFiles.size == 1) "Back Up" else "Back Up (${selectedFiles.size})",
                                 onClick = {
-                                    onUploadLocalFile(selectedLocalEntries.first())
+                                    onBulkUploadLocalItems(selectedFiles)
                                     selectedLocalPaths = emptySet()
                                 },
                                 modifier = Modifier.testTag("bulk_upload_button")
                             )
-                        }
-                        if (selectedLocalEntries.any { !it.isDirectory }) {
                             BulkActionPill(
                                 icon = Icons.Rounded.Lock,
                                 label = "Lock",
                                 onClick = {
-                                    onMoveLocalItemsToLocked(selectedLocalEntries.filter { !it.isDirectory })
+                                    onMoveLocalItemsToLocked(selectedFiles)
                                     selectedLocalPaths = emptySet()
                                 },
                                 modifier = Modifier.testTag("bulk_lock_local_button")

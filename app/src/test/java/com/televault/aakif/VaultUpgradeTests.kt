@@ -79,7 +79,7 @@ class VaultUpgradeTests {
             downstreamKbps = 10_000,
             ewmaThroughputBytesPerSec = 200_000L
         )
-        assertEquals(NetworkAdaptationEngine.CHUNK_2MB, slowMeasured.chunkSizeBytes)
+        assertEquals(NetworkAdaptationEngine.CHUNK_1900MB, slowMeasured.chunkSizeBytes)
         assertEquals(1, slowMeasured.parallelStreams)
         assertTrue(slowMeasured.isSlowLink)
 
@@ -91,7 +91,7 @@ class VaultUpgradeTests {
             downstreamKbps = 20_000,
             ewmaThroughputBytesPerSec = 0L
         )
-        assertEquals(NetworkAdaptationEngine.CHUNK_4MB, meteredCellular.chunkSizeBytes)
+        assertEquals(NetworkAdaptationEngine.CHUNK_1900MB, meteredCellular.chunkSizeBytes)
         assertEquals(1, meteredCellular.parallelStreams)
         assertTrue(meteredCellular.isSlowLink)
     }
@@ -105,10 +105,10 @@ class VaultUpgradeTests {
             isMetered = false,
             downstreamKbps = 50_000,
             ewmaThroughputBytesPerSec = 4_000_000L,
-            requestedChunkBytes = NetworkAdaptationEngine.CHUNK_32MB,
+            requestedChunkBytes = NetworkAdaptationEngine.CHUNK_1900MB,
             configuredStreams = 3
         )
-        assertEquals(NetworkAdaptationEngine.CHUNK_32MB, profile.chunkSizeBytes)
+        assertEquals(NetworkAdaptationEngine.CHUNK_1900MB, profile.chunkSizeBytes)
         assertEquals(3, profile.parallelStreams)
         assertEquals(3, profile.prefetchAheadChunks)
         assertFalse(profile.isSlowLink)

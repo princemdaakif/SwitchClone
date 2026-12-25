@@ -7,6 +7,9 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -57,6 +60,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -65,11 +69,14 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -86,6 +93,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,13 +103,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import androidx.compose.material3.CircularProgressIndicator
 import com.televault.aakif.backup.CloudBackupProgressState
 import com.televault.aakif.data.local.GalleryMediaEntity
@@ -111,13 +124,14 @@ import com.televault.aakif.data.model.PhotoAlbumFilter
 import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.ui.components.PhotosGridShimmerSkeleton
 import com.televault.aakif.util.Formatters
+import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 private sealed class TimelineSlot {
-    data class Header(val label: String, val count: Int) : TimelineSlot()
+    data class Header(val label: String, val count: Int, val mediaKeys: List<String>) : TimelineSlot()
     data class MediaTile(val entity: GalleryMediaEntity, val indexInFiltered: Int) : TimelineSlot()
 }
 
@@ -141,13 +155,31 @@ fun PhotosGalleryScreen(
     onBulkMoveToLocked: (List<GalleryMediaEntity>) -> Unit = {},
     onBulkToggleFavorite: (List<GalleryMediaEntity>) -> Unit = {},
     onBulkDownload: (List<GalleryMediaEntity>) -> Unit = {},
+    onBulkBackup: (List<GalleryMediaEntity>) -> Unit = {},
+    onBulkDelete: (List<GalleryMediaEntity>) -> Unit = {},
     cloudProgress: CloudBackupProgressState = CloudBackupProgressState()
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var columnCount by remember { mutableIntStateOf(3) }
+    var rawPinchScale by remember { mutableFloatStateOf(1f) }
+    var showZoomBadge by remember { mutableStateOf(false) }
     var showAutoBackupSheet by remember { mutableStateOf(false) }
     var showFreeSpaceSheet by remember { mutableStateOf(false) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var selectedMediaKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     val gridState = rememberLazyGridState()
+    val animatedPinchScale by animateFloatAsState(
+        targetValue = rawPinchScale,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f),
+        label = "photos_pinch_scale"
+    )
+    LaunchedEffect(columnCount, showZoomBadge) {
+        if (showZoomBadge) {
+            delay(950)
+            showZoomBadge = false
+        }
+    }
 
     val albumCounts = remember(mediaItems) {
         PhotoAlbumFilter.entries.associateWith { filter ->
@@ -390,7 +422,7 @@ fun PhotosGalleryScreen(
             Spacer(Modifier.height(6.dp))
         }
 
-        // Timeline Grid with Pinch-to-Zoom Columns + Scrub Indicator
+        // Timeline Grid with Pinch-to-Zoom Columns + Smooth Scaling + Scrub Indicator
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -398,13 +430,26 @@ fun PhotosGalleryScreen(
                 .pointerInput(Unit) {
                     var cumulativeZoom = 1f
                     detectTransformGestures { _, _, zoom, _ ->
-                        cumulativeZoom *= zoom
-                        if (cumulativeZoom > 1.25f) {
-                            columnCount = (columnCount - 1).coerceAtLeast(2)
-                            cumulativeZoom = 1f
-                        } else if (cumulativeZoom < 0.78f) {
-                            columnCount = (columnCount + 1).coerceAtMost(5)
-                            cumulativeZoom = 1f
+                        if (kotlin.math.abs(zoom - 1f) > 0.005f) {
+                            cumulativeZoom *= zoom
+                            rawPinchScale = cumulativeZoom.coerceIn(0.88f, 1.12f)
+                            if (cumulativeZoom > 1.24f) {
+                                if (columnCount > 2) {
+                                    columnCount -= 1
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showZoomBadge = true
+                                }
+                                cumulativeZoom = 1f
+                                rawPinchScale = 1f
+                            } else if (cumulativeZoom < 0.78f) {
+                                if (columnCount < 5) {
+                                    columnCount += 1
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showZoomBadge = true
+                                }
+                                cumulativeZoom = 1f
+                                rawPinchScale = 1f
+                            }
                         }
                     }
                 }
@@ -471,7 +516,12 @@ fun PhotosGalleryScreen(
                         contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = animatedPinchScale
+                                scaleY = animatedPinchScale
+                            }
                     ) {
                         items(
                             items = activeSlots,
@@ -496,12 +546,35 @@ fun PhotosGalleryScreen(
                     ) { slot ->
                         when (slot) {
                             is TimelineSlot.Header -> {
+                                val allMonthSelected = slot.mediaKeys.isNotEmpty() &&
+                                    slot.mediaKeys.all { it in selectedMediaKeys }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clickable {
+                                            if (inSelectionMode || allMonthSelected) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                selectedMediaKeys = if (allMonthSelected) {
+                                                    selectedMediaKeys - slot.mediaKeys.toSet()
+                                                } else {
+                                                    selectedMediaKeys + slot.mediaKeys
+                                                }
+                                            }
+                                        }
                                         .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .testTag("photos_month_header_${slot.label.lowercase().replace(" ", "_")}")
                                 ) {
+                                    if (inSelectionMode) {
+                                        Icon(
+                                            imageVector = if (allMonthSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                            contentDescription = if (allMonthSelected) "Deselect ${slot.label}" else "Select ${slot.label}",
+                                            tint = if (allMonthSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .padding(end = 8.dp)
+                                                .size(20.dp)
+                                        )
+                                    }
                                     Text(
                                         text = slot.label,
                                         style = MaterialTheme.typography.titleSmall,
@@ -510,7 +583,7 @@ fun PhotosGalleryScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Text(
-                                        text = "${slot.count}",
+                                        text = "${slot.count} ${if (slot.count == 1) "item" else "items"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -579,8 +652,25 @@ fun PhotosGalleryScreen(
                                         )
                                 ) {
                                     if (thumbModel != "") {
+                                        val proxySizePx = when {
+                                            columnCount >= 5 -> 180
+                                            columnCount == 4 -> 240
+                                            columnCount == 3 -> 320
+                                            else -> 480
+                                        }
+                                        val proxyRequest = remember(thumbModel, proxySizePx) {
+                                            ImageRequest.Builder(context)
+                                                .data(thumbModel)
+                                                .size(proxySizePx, proxySizePx)
+                                                .precision(Precision.INEXACT)
+                                                .memoryCacheKey("proxy_${entity.mediaKey}_$proxySizePx")
+                                                .diskCacheKey("proxy_${entity.mediaKey}_$proxySizePx")
+                                                .crossfade(120)
+                                                .allowHardware(true)
+                                                .build()
+                                        }
                                         AsyncImage(
-                                            model = thumbModel,
+                                            model = proxyRequest,
                                             contentDescription = entity.displayName,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -719,6 +809,37 @@ fun PhotosGalleryScreen(
                 }
             }
 
+            // Pinch-to-Zoom Timeline Density Badge
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showZoomBadge,
+                enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.9f),
+                exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+            ) {
+                val densityLabel = when (columnCount) {
+                    2 -> "Cozy • 2 columns"
+                    3 -> "Grid • 3 columns"
+                    4 -> "Compact • 4 columns"
+                    else -> "Month • 5 columns"
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.9f),
+                    shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.testTag("photos_zoom_density_badge")
+                ) {
+                    Text(
+                        text = densityLabel,
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
             // Fast scroll month pill indicator
             androidx.compose.animation.AnimatedVisibility(
                     visible = gridState.isScrollInProgress && currentScrubMonth.isNotBlank(),
@@ -763,8 +884,42 @@ fun PhotosGalleryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
+                        val localPendingSelected = selectedItems.filter {
+                            it.localUri.isNotBlank() && it.syncState == MediaSyncState.LOCAL_ONLY
+                        }
+                        if (localPendingSelected.isNotEmpty()) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        onBulkBackup(localPendingSelected)
+                                        selectedMediaKeys = emptySet()
+                                    }
+                                    .heightIn(min = 52.dp)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("photos_bulk_backup_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudUpload,
+                                    contentDescription = "Back up selected items",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Back Up",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                         val cloudBackedSelected = selectedItems.filter { it.cloudBackupId.isNotBlank() }
                         if (cloudBackedSelected.isNotEmpty()) {
                             Column(
@@ -777,7 +932,7 @@ fun PhotosGalleryScreen(
                                         selectedMediaKeys = emptySet()
                                     }
                                     .heightIn(min = 52.dp)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
                                     .testTag("photos_bulk_download_button")
                             ) {
                                 Icon(
@@ -806,7 +961,7 @@ fun PhotosGalleryScreen(
                                     selectedMediaKeys = emptySet()
                                 }
                                 .heightIn(min = 52.dp)
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .testTag("photos_bulk_lock_button")
                         ) {
                             Icon(
@@ -834,7 +989,7 @@ fun PhotosGalleryScreen(
                                     selectedMediaKeys = emptySet()
                                 }
                                 .heightIn(min = 52.dp)
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .testTag("photos_bulk_favorite_button")
                         ) {
                             Icon(
@@ -852,11 +1007,72 @@ fun PhotosGalleryScreen(
                                 maxLines = 1
                             )
                         }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { showBulkDeleteConfirm = true }
+                                .heightIn(min = 52.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("photos_bulk_delete_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "Delete selected items",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Delete",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
             }
         }
+    }
+
+    if (showBulkDeleteConfirm && selectedItems.isNotEmpty()) {
+        val localCount = selectedItems.count { it.localUri.isNotBlank() }
+        val cloudCount = selectedItems.count { it.cloudBackupId.isNotBlank() }
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            title = { Text("Delete ${selectedItems.size} item(s)?") },
+            text = {
+                Text(
+                    buildString {
+                        if (localCount > 0) append("$localCount phone copy(s) will be removed via Android MediaStore. ")
+                        if (cloudCount > 0) append("$cloudCount cloud backup(s) will move to Trash (30 days).")
+                    }.trim()
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        val toDelete = selectedItems.toList()
+                        showBulkDeleteConfirm = false
+                        selectedMediaKeys = emptySet()
+                        onBulkDelete(toDelete)
+                    },
+                    modifier = Modifier.testTag("photos_bulk_delete_confirm")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     // Daily Auto-Backup Rules Bottom Sheet
@@ -1067,7 +1283,7 @@ private fun buildTimelineSlots(filtered: List<GalleryMediaEntity>): List<Timelin
     val slots = ArrayList<TimelineSlot>(filtered.size + grouped.size)
     var runningIndex = 0
     for ((header, items) in grouped) {
-        slots += TimelineSlot.Header(header, items.size)
+        slots += TimelineSlot.Header(header, items.size, items.map { it.mediaKey })
         for (item in items) {
             slots += TimelineSlot.MediaTile(item, runningIndex++)
         }

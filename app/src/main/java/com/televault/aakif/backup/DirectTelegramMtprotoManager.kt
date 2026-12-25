@@ -404,6 +404,29 @@ object DirectTelegramMtprotoManager {
                 sink.writeChunk(bytes)
             }
         }
+
+        @JavascriptInterface
+        fun readLocalPartSlice(uploadId: String, offset: Long, length: Int): String {
+            val partFile = pendingUploadFiles[uploadId] ?: return ""
+            if (!partFile.exists() || offset < 0L || length <= 0) return ""
+            val safeLen = length.coerceAtMost(1024 * 1024)
+            return runCatching {
+                java.io.RandomAccessFile(partFile, "r").use { raf ->
+                    if (offset >= raf.length()) return@use ""
+                    raf.seek(offset)
+                    val remaining = (raf.length() - offset).coerceAtMost(safeLen.toLong()).toInt()
+                    val buf = ByteArray(remaining)
+                    var readTotal = 0
+                    while (readTotal < remaining) {
+                        val n = raf.read(buf, readTotal, remaining - readTotal)
+                        if (n <= 0) break
+                        readTotal += n
+                    }
+                    val actual = if (readTotal == buf.size) buf else buf.copyOf(readTotal)
+                    Base64.encodeToString(actual, Base64.NO_WRAP)
+                }
+            }.getOrDefault("")
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -602,7 +625,7 @@ object DirectTelegramMtprotoManager {
                 append("\"caption\":${json.encodeToString(captionText)}")
                 append("}")
             }
-            val raw = invokeJsRpc("uploadSavedMessagesDocument", reqJson, timeoutMs = 600_000L)
+            val raw = invokeJsRpc("uploadSavedMessagesDocument", reqJson, timeoutMs = 3_600_000L)
             val obj = json.parseToJsonElement(raw).jsonObject
             val msgId = obj["messageId"]?.jsonPrimitive?.longOrNull ?: 0L
             val fileId = "msg_$msgId"

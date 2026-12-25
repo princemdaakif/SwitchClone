@@ -43,11 +43,13 @@ object BackupCryptoEngine {
     private const val BUFFER_SIZE = 64 * 1024
     private const val CRYPTO_OVERHEAD_BYTES = 64L
 
-    // Hosted Bot API getFile hard limit is 20 MB; sendDocument limit is 50 MB.
-    // Default chunk is 16 MB so both upload AND download always succeed without hitting the 20 MB cap.
+    // Direct MTProto allows up to 2 GB (2000 MB) per document for standard accounts.
+    // Default part size is 1.9 GB (1900 MB) so files under 1.9 GB upload as 1 single Telegram file
+    // and larger files split cleanly into 1.9 GB parts (e.g., 3.5 GB -> 1.9 GB + 1.6 GB).
     const val BOT_API_HOSTED_UPLOAD_LIMIT = 50L * 1024L * 1024L
     const val BOT_API_HOSTED_DOWNLOAD_LIMIT = 20L * 1024L * 1024L
-    const val DEFAULT_MAX_PART_BYTES = 16L * 1024L * 1024L
+    const val TELEGRAM_MTPROTO_MAX_PART_BYTES = 1900L * 1024L * 1024L
+    const val DEFAULT_MAX_PART_BYTES = TELEGRAM_MTPROTO_MAX_PART_BYTES
 
     private val secureRandom = SecureRandom()
 

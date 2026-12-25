@@ -646,6 +646,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val appUpdateInstallState = UpdateChecker.installState
 
+    private val autoAttemptedUpdateVersions = mutableSetOf<String>()
+
     fun autoCheckForUpdatesOnLaunch() {
         if (_isCheckingUpdate.value || _appUpdateInfo.value != null) return
         viewModelScope.launch {
@@ -655,6 +657,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { info ->
                 if (info.hasUpdate) {
                     _appUpdateInfo.value = info
+                    if (info.isDirectApk &&
+                        UpdateChecker.canInstallPackages(context) &&
+                        autoAttemptedUpdateVersions.add(info.latestVersion)
+                    ) {
+                        val dl = UpdateChecker.downloadUpdateApk(context, info)
+                        dl.onSuccess { apkFile ->
+                            UpdateChecker.installApkSilentlyInPlace(context, apkFile)
+                        }
+                    }
                 }
             }
         }
@@ -4089,6 +4100,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             bulkDownloadCloudEntries(entries, password)
+        }
+    }
+
+    fun bulkBackupUris(uris: List<Uri>, password: String) {
+        if (uris.isEmpty()) return
+        if (!settings.value.telegramLinked) {
+            _uiNotice.value = "Connect Telegram Saved Messages first"
+            return
+        }
+        setPickedCloudFiles(uris)
+        startCloudBackup(
+            password = password,
+            incrementalOnly = settings.value.cloudIncrementalEnabled,
+            storeForSchedule = true,
+            rawLargeFileUri = if (uris.size == 1) uris.first() else null
+        )
+    }
+
+    fun deleteGalleryCloudCopies(items: List<GalleryMediaEntity>) {
+        val ids = items.map { it.cloudBackupId }.filter { it.isNotBlank() }.toSet()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val entries = ids.mapNotNull { vaultDao.getById(it) }
+            if (entries.isNotEmpty()) {
+                moveCloudToTrash(entries)
+            }
+            val cloudOnlyKeys = items.filter { it.localUri.isBlank() }.map { it.mediaKey }
+            cloudOnlyKeys.forEach { key ->
+                runCatching { galleryDao.deleteByKey(key) }
+            }
         }
     }
 
