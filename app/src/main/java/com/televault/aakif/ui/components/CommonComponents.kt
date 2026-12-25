@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -326,6 +327,173 @@ fun CloudLiveProgressBanner(
                         Text("Cancel")
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun GlobalFloatingTransferBar(
+    state: CloudBackupProgressState,
+    onTogglePause: () -> Unit,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isFailed = state.stage == CloudTransferStage.FAILED && !state.isRunning
+    val pct = (state.progressFraction * 100f).toInt().coerceIn(0, 100)
+    val accentColor = when {
+        isFailed -> MaterialTheme.colorScheme.error
+        state.isPaused -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val containerColor = when {
+        isFailed -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val primaryText = when {
+        state.originalFileName.isNotBlank() -> state.originalFileName
+        state.operationLabel.isNotBlank() -> state.operationLabel
+        else -> "Encrypted Cloud Transfer"
+    }
+    val statusText = when {
+        isFailed -> state.errorMessage?.takeIf { it.isNotBlank() } ?: "Transfer interrupted"
+        state.isPaused -> "Paused • $pct%"
+        state.speedBytesPerSec > 0L -> buildString {
+            append(state.phaseLabel.ifBlank { "Uploading" })
+            append(" • ${Formatters.formatSpeed(state.speedBytesPerSec)}")
+            if (state.etaSeconds > 0L) append(" • ${Formatters.formatEta(state.etaSeconds)}")
+        }
+        else -> state.phaseLabel.ifBlank {
+            if (state.stage == CloudTransferStage.VERIFYING_PARTS || state.stage == CloudTransferStage.VERIFYING_COMPLETE_FILE) {
+                "Verifying..."
+            } else {
+                state.stage.label.ifBlank { "Encrypting & uploading..." }
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = containerColor,
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag("global_transfer_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.14f))
+                ) {
+                    Icon(
+                        imageVector = if (isFailed) Icons.Rounded.Refresh else Icons.Rounded.CloudQueue,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = primaryText,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isFailed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(
+                            text = if (isFailed) "Failed" else "$pct%",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor
+                        )
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isFailed) MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (isFailed) {
+                    IconButton(
+                        onClick = onRetry,
+                        modifier = Modifier.testTag("global_transfer_retry_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Retry transfer",
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("global_transfer_dismiss_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss transfer error",
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = onTogglePause,
+                        modifier = Modifier.testTag("global_transfer_pause_button")
+                    ) {
+                        Icon(
+                            imageVector = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            contentDescription = if (state.isPaused) "Resume transfer" else "Pause transfer",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(
+                        onClick = onCancel,
+                        modifier = Modifier.testTag("global_transfer_cancel_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Cancel transfer",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (!isFailed) {
+                LinearProgressIndicator(
+                    progress = { state.progressFraction.coerceIn(0f, 1f) },
+                    color = accentColor,
+                    trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    strokeCap = StrokeCap.Round,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 8.dp)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                )
             }
         }
     }

@@ -16,11 +16,14 @@ const nodeStubPlugin = {
       "net", "node:net", "tls", "node:tls", "dns", "node:dns",
       "child_process", "node:child_process", "http", "node:http",
       "https", "node:https", "dgram", "node:dgram", "readline", "node:readline",
-      "node-localstorage", "socks", "mime"
+      "node-localstorage", "socks"
     ]);
     build.onResolve({ filter: /.*/ }, (args) => {
       if (emptyModules.has(args.path)) {
         return { path: args.path, namespace: "browser-empty" };
+      }
+      if (args.path === "mime" || args.path === "mime/lite") {
+        return { path: "mime", namespace: "browser-mime" };
       }
       if (args.path === "path" || args.path === "node:path") {
         return { path: "path", namespace: "browser-path" };
@@ -42,6 +45,51 @@ const nodeStubPlugin = {
       }
       return null;
     });
+    build.onLoad({ filter: /.*/, namespace: "browser-mime" }, () => ({
+      contents: `
+        const EXT_TO_MIME = {
+          jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif",
+          webp: "image/webp", heic: "image/heic", heif: "image/heif", bmp: "image/bmp",
+          svg: "image/svg+xml", avif: "image/avif", ico: "image/x-icon",
+          mp4: "video/mp4", mov: "video/quicktime", mkv: "video/x-matroska",
+          webm: "video/webm", avi: "video/x-msvideo", "3gp": "video/3gpp",
+          mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", opus: "audio/opus",
+          flac: "audio/flac", m4a: "audio/mp4", aac: "audio/aac",
+          pdf: "application/pdf", txt: "text/plain", md: "text/markdown",
+          csv: "text/csv", json: "application/json", xml: "application/xml",
+          html: "text/html", htm: "text/html", zip: "application/zip",
+          gz: "application/gzip", tar: "application/x-tar", "7z": "application/x-7z-compressed",
+          rar: "application/vnd.rar", apk: "application/vnd.android.package-archive",
+          doc: "application/msword",
+          docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          xls: "application/vnd.ms-excel",
+          xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          ppt: "application/vnd.ms-powerpoint",
+          pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+          bin: "application/octet-stream", part: "application/octet-stream",
+          tvidx: "application/octet-stream", scbak: "application/octet-stream"
+        };
+        const MIME_TO_EXT = Object.entries(EXT_TO_MIME).reduce((acc, [ext, mime]) => {
+          if (!acc[mime]) acc[mime] = ext;
+          return acc;
+        }, {});
+        export function getType(filePath) {
+          const s = String(filePath || "").trim().toLowerCase();
+          if (!s) return "application/octet-stream";
+          const clean = s.split("?")[0].split("#")[0];
+          const base = clean.split("/").pop() || clean;
+          const dot = base.lastIndexOf(".");
+          const ext = dot >= 0 ? base.slice(dot + 1) : base;
+          return EXT_TO_MIME[ext] || "application/octet-stream";
+        }
+        export function getExtension(mimeType) {
+          const key = String(mimeType || "").split(";")[0].trim().toLowerCase();
+          return MIME_TO_EXT[key] || null;
+        }
+        export default { getType, getExtension };
+      `,
+      loader: "js"
+    }));
     build.onLoad({ filter: /.*/, namespace: "browser-empty" }, () => ({
       contents: "export default {}; export const LocalStorage = class {}; export const SocksClient = class {};",
       loader: "js"

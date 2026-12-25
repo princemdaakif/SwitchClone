@@ -1,5 +1,9 @@
 package com.televault.aakif.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -51,16 +55,23 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
@@ -68,6 +79,7 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.ZoomOutMap
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -120,11 +132,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.SubcomposeAsyncImage
 import com.televault.aakif.backup.TeleVaultStreamDataSource
@@ -219,7 +233,14 @@ fun VideoViewerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val hostActivity = remember(context) { context.findActivity() }
+    val initialOrientation = remember(hostActivity) {
+        hostActivity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
     var showControls by remember { mutableStateOf(true) }
+    var controlsLocked by remember { mutableStateOf(false) }
+    var isLandscape by remember { mutableStateOf(false) }
+    var isFillMode by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -229,6 +250,10 @@ fun VideoViewerDialog(
     var durationMs by remember { mutableLongStateOf(0L) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var showSpeedMenu by remember { mutableStateOf(false) }
+    var playbackErrorMessage by remember { mutableStateOf<String?>(null) }
+    var doubleTapFeedback by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
+    var containerWidthPx by remember { mutableIntStateOf(0) }
+    var userInteractionNonce by remember { mutableIntStateOf(0) }
     val speedOptions = remember { listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f) }
 
     val player = remember(uri, isTeleVaultStream) {
@@ -269,15 +294,47 @@ fun VideoViewerDialog(
         }
     }
 
+    // Auto-hide controls after 3.2s during active playback
+    LaunchedEffect(showControls, isPlaying, isScrubbing, showSpeedMenu, controlsLocked, playbackErrorMessage, userInteractionNonce) {
+        if (showControls && isPlaying && !isScrubbing && !showSpeedMenu && playbackErrorMessage == null) {
+            delay(3_200L)
+            showControls = false
+        }
+    }
+
+    // Clear double-tap seek indicator after a brief animation window
+    LaunchedEffect(doubleTapFeedback) {
+        if (doubleTapFeedback != null) {
+            delay(650L)
+            doubleTapFeedback = null
+        }
+    }
+
+    DisposableEffect(hostActivity) {
+        onDispose {
+            hostActivity?.requestedOrientation = initialOrientation
+        }
+    }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    playbackErrorMessage = null
+                }
                 durationMs = player.duration.coerceAtLeast(0L)
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                playbackErrorMessage = error.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Unable to play this video. Check your connection and try again."
+                showControls = true
             }
         }
         player.addListener(listener)
@@ -288,6 +345,15 @@ fun VideoViewerDialog(
         }
     }
 
+    fun seekByDelta(deltaMs: Long) {
+        val maxPos = player.duration.coerceAtLeast(0L)
+        val rawTarget = (player.currentPosition + deltaMs).coerceAtLeast(0L)
+        val target = if (maxPos > 0L) rawTarget.coerceAtMost(maxPos) else rawTarget
+        player.seekTo(target)
+        positionMs = target
+        userInteractionNonce++
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
@@ -296,10 +362,24 @@ fun VideoViewerDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { showControls = !showControls }
+                .onSizeChanged { containerWidthPx = it.width }
+                .pointerInput(controlsLocked, containerWidthPx) {
+                    detectTapGestures(
+                        onTap = {
+                            showControls = !showControls
+                            if (showControls) userInteractionNonce++
+                        },
+                        onDoubleTap = { offset ->
+                            if (!controlsLocked && containerWidthPx > 0) {
+                                val isForward = offset.x >= containerWidthPx * 0.5f
+                                seekByDelta(if (isForward) 10_000L else -10_000L)
+                                val prev = doubleTapFeedback
+                                val count = if (prev != null && prev.first == isForward) prev.second + 10 else 10
+                                doubleTapFeedback = isForward to count
+                            }
+                        }
+                    )
+                }
         ) {
             AndroidView(
                 factory = { ctx ->
@@ -307,13 +387,63 @@ fun VideoViewerDialog(
                         this.player = player
                         useController = false
                         keepScreenOn = true
+                        resizeMode = if (isFillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                     }
+                },
+                update = { view ->
+                    view.resizeMode = if (isFillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 },
                 modifier = Modifier.fillMaxSize()
             )
 
+            // Double-tap seek feedback badges (-10s / +10s)
+            AnimatedVisibility(
+                visible = doubleTapFeedback != null && doubleTapFeedback?.first == false,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 36.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.68f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Replay10, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                        Text("-${doubleTapFeedback?.second ?: 10}s", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = doubleTapFeedback != null && doubleTapFeedback?.first == true,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 36.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.68f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Text("+${doubleTapFeedback?.second ?: 10}s", color = Color.White, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Rounded.Forward10, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+
             // Center buffering spinner
-            if (isBuffering) {
+            if (isBuffering && playbackErrorMessage == null) {
                 CircularProgressIndicator(
                     color = Color.White,
                     strokeWidth = 3.dp,
@@ -323,9 +453,84 @@ fun VideoViewerDialog(
                 )
             }
 
+            // Playback error recovery overlay
+            if (playbackErrorMessage != null) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.82f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 24.dp)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = "Playback error",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text(
+                            text = "Playback Interrupted",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = playbackErrorMessage.orEmpty(),
+                            color = Color.White.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(
+                            onClick = {
+                                playbackErrorMessage = null
+                                isBuffering = true
+                                player.prepare()
+                                player.playWhenReady = true
+                            },
+                            modifier = Modifier.testTag("video_error_retry")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry Playback")
+                        }
+                    }
+                }
+            }
+
+            // Floating unlock pill when controls are locked
+            AnimatedVisibility(
+                visible = showControls && controlsLocked,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.65f)
+                ) {
+                    IconButton(
+                        onClick = {
+                            controlsLocked = false
+                            userInteractionNonce++
+                        },
+                        modifier = Modifier.testTag("video_unlock_controls")
+                    ) {
+                        Icon(Icons.Rounded.Lock, contentDescription = "Unlock controls", tint = Color.White)
+                    }
+                }
+            }
+
             // Top bar overlay
             AnimatedVisibility(
-                visible = showControls,
+                visible = showControls && !controlsLocked,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter)
@@ -334,7 +539,11 @@ fun VideoViewerDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.56f))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.76f), Color.Transparent)
+                            )
+                        )
                         .statusBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
@@ -361,6 +570,15 @@ fun VideoViewerDialog(
                             )
                         }
                     }
+                    IconButton(
+                        onClick = {
+                            controlsLocked = true
+                            showSpeedMenu = false
+                        },
+                        modifier = Modifier.testTag("video_lock_controls")
+                    ) {
+                        Icon(Icons.Rounded.LockOpen, contentDescription = "Lock controls", tint = Color.White)
+                    }
                     Box {
                         val speedLabel = if (playbackSpeed == 1f) "1x" else "${playbackSpeed.toString().trimEnd('0').trimEnd('.')}x"
                         Surface(
@@ -369,13 +587,16 @@ fun VideoViewerDialog(
                             modifier = Modifier
                                 .padding(end = 6.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .clickable { showSpeedMenu = true }
+                                .clickable {
+                                    showSpeedMenu = true
+                                    userInteractionNonce++
+                                }
                                 .testTag("video_speed_button")
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(width = 56.dp, height = 48.dp)
+                                    .size(width = 52.dp, height = 48.dp)
                             ) {
                                 Text(
                                     text = speedLabel,
@@ -403,6 +624,7 @@ fun VideoViewerDialog(
                                         playbackSpeed = speed
                                         player.setPlaybackSpeed(speed)
                                         showSpeedMenu = false
+                                        userInteractionNonce++
                                     }
                                 )
                             }
@@ -413,7 +635,7 @@ fun VideoViewerDialog(
 
             // Center Play/Pause & Skip Controls
             AnimatedVisibility(
-                visible = showControls && !isBuffering,
+                visible = showControls && !controlsLocked && !isBuffering && playbackErrorMessage == null,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.Center)
@@ -423,22 +645,24 @@ fun VideoViewerDialog(
                     horizontalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
                     IconButton(
-                        onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                        onClick = { seekByDelta(-10_000L) },
                         modifier = Modifier
                             .size(56.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.45f))
+                            .testTag("video_seek_back_10")
                     ) {
                         Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
                     }
                     IconButton(
                         onClick = {
                             if (player.isPlaying) player.pause() else player.play()
+                            userInteractionNonce++
                         },
                         modifier = Modifier
                             .size(68.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.92f))
                             .testTag("video_play_pause_button")
                     ) {
                         Icon(
@@ -449,24 +673,21 @@ fun VideoViewerDialog(
                         )
                     }
                     IconButton(
-                        onClick = {
-                            val maxPos = player.duration.coerceAtLeast(0L)
-                            val target = player.currentPosition + 10_000L
-                            player.seekTo(if (maxPos > 0L) target.coerceAtMost(maxPos) else target)
-                        },
+                        onClick = { seekByDelta(10_000L) },
                         modifier = Modifier
                             .size(56.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.45f))
+                            .testTag("video_seek_forward_10")
                     ) {
                         Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
                     }
                 }
             }
 
-            // Bottom Scrubbing Seek Bar with Live Buffered Track
+            // Bottom Scrubbing Seek Bar with Live Buffered Track & Preview Timestamp
             AnimatedVisibility(
-                visible = showControls,
+                visible = showControls && !controlsLocked,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -484,10 +705,34 @@ fun VideoViewerDialog(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.6f))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                            )
+                        )
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
+                    // Floating scrub preview timestamp
+                    AnimatedVisibility(
+                        visible = isScrubbing && durationMs > 0L,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = formatPlaybackMs(displayPositionMs),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.fillMaxWidth()
@@ -516,6 +761,7 @@ fun VideoViewerDialog(
                                     positionMs = target
                                 }
                                 isScrubbing = false
+                                userInteractionNonce++
                             },
                             colors = SliderDefaults.colors(
                                 thumbColor = MaterialTheme.colorScheme.primary,
@@ -528,26 +774,60 @@ fun VideoViewerDialog(
                         )
                     }
                     Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp)
+                            .padding(horizontal = 4.dp)
                     ) {
                         Text(
-                            text = formatPlaybackMs(displayPositionMs),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall
+                            text = "${formatPlaybackMs(displayPositionMs)} / ${if (durationMs > 0L) formatPlaybackMs(durationMs) else "--:--"}",
+                            color = Color.White.copy(alpha = 0.9f),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = if (durationMs > 0L) formatPlaybackMs(durationMs) else "--:--",
-                            color = Color.White.copy(alpha = 0.78f),
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        IconButton(
+                            onClick = {
+                                isFillMode = !isFillMode
+                                userInteractionNonce++
+                            },
+                            modifier = Modifier.testTag("video_resize_toggle")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AspectRatio,
+                                contentDescription = if (isFillMode) "Fit video" else "Fill screen",
+                                tint = if (isFillMode) MaterialTheme.colorScheme.primary else Color.White
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val nextLandscape = !isLandscape
+                                isLandscape = nextLandscape
+                                hostActivity?.requestedOrientation = if (nextLandscape) {
+                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                } else {
+                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                                }
+                                userInteractionNonce++
+                            },
+                            modifier = Modifier.testTag("video_fullscreen_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                contentDescription = if (isLandscape) "Exit landscape" else "Landscape fullscreen",
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun formatPlaybackMs(ms: Long): String {

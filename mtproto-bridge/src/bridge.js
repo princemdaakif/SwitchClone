@@ -1,4 +1,4 @@
-import { TelegramClient, Api, WebSocketTransport } from "teleproto";
+import { TelegramClient, Api, WebSocketTransport, helpers, client as teleprotoClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
 
 (function () {
@@ -306,20 +306,88 @@ import { StringSession } from "teleproto/sessions";
 
     async uploadSavedMessagesDocument(params) {
       const client = await ensureClient(params.sessionString);
-      const resp = await fetch("https://web.telegram.org/__televault_local_part__/" + params.uploadId);
+      const uploadId = String(params.uploadId || "");
+      const resp = await fetch("https://web.telegram.org/__televault_local_part__/" + uploadId);
       if (!resp.ok) {
         throw new Error("Unable to read local backup part for upload (" + resp.status + ")");
       }
       const arrayBuf = await resp.arrayBuffer();
-      const blobFile = new File([arrayBuf], params.fileName || "backup.part", {
-        type: "application/octet-stream"
+      const rawBytes = new Uint8Array(arrayBuf);
+      const totalBytes = rawBytes.byteLength;
+      const partFileName = String(params.fileName || "backup.part");
+      const caption = String(params.caption || "");
+
+      const emitProgress = (sentBytes) => {
+        try {
+          if (
+            globalThis.TeleVaultNativeBridge &&
+            typeof globalThis.TeleVaultNativeBridge.onUploadProgress === "function"
+          ) {
+            const clamped = Math.max(0, Math.min(totalBytes, Math.round(sentBytes)));
+            globalThis.TeleVaultNativeBridge.onUploadProgress(uploadId, clamped, totalBytes);
+          }
+        } catch (_) {}
+      };
+
+      emitProgress(0);
+
+      const CustomFileCtor = teleprotoClient && teleprotoClient.uploads && teleprotoClient.uploads.CustomFile;
+      const uploadSource = CustomFileCtor
+        ? new CustomFileCtor(partFileName, totalBytes, "", rawBytes)
+        : new File([arrayBuf], partFileName, { type: "application/octet-stream" });
+
+      const inputFile = await client.uploadFile({
+        file: uploadSource,
+        workers: 1,
+        onProgress: (fraction) => {
+          const pct = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
+          emitProgress(pct * totalBytes);
+        }
       });
-      const sent = await client.sendFile("me", {
-        file: blobFile,
-        caption: params.caption || "",
-        forceDocument: true
+
+      const sendMediaRequest = new Api.messages.SendMedia({
+        peer: "me",
+        media: new Api.InputMediaUploadedDocument({
+          file: inputFile,
+          mimeType: "application/octet-stream",
+          attributes: [new Api.DocumentAttributeFilename({ fileName: partFileName })],
+          forceFile: true
+        }),
+        message: caption,
+        randomId: helpers.generateRandomLong(true)
       });
-      const msgId = (sent && typeof sent.id === "number") ? sent.id : Date.now();
+
+      const result = await client.invoke(sendMediaRequest);
+      emitProgress(totalBytes);
+
+      let msgId = 0;
+      if (result && typeof result.id === "number" && result.id > 0) {
+        msgId = result.id;
+      } else {
+        try {
+          const resolved = typeof client._getResponseMessage === "function"
+            ? client._getResponseMessage(sendMediaRequest, result, "me")
+            : null;
+          if (resolved && typeof resolved.id === "number" && resolved.id > 0) {
+            msgId = resolved.id;
+          }
+        } catch (_) {}
+      }
+      if (!msgId && result && Array.isArray(result.updates)) {
+        for (const u of result.updates) {
+          if (u && u.message && typeof u.message.id === "number" && u.message.id > 0) {
+            msgId = u.message.id;
+            break;
+          }
+          if (u && typeof u.id === "number" && u.id > 0) {
+            msgId = u.id;
+            break;
+          }
+        }
+      }
+      if (!msgId) {
+        msgId = Date.now();
+      }
       return { messageId: Number(msgId) };
     },
 

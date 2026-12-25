@@ -123,6 +123,7 @@ object DirectTelegramMtprotoManager {
     private var bridgeReadyDeferred = CompletableDeferred<Unit>()
     private val pendingRpcCalls = ConcurrentHashMap<String, CompletableDeferred<String>>()
     private val pendingUploadFiles = ConcurrentHashMap<String, File>()
+    private val activeUploadProgressCallbacks = ConcurrentHashMap<String, (Long, Long) -> Unit>()
     private val activeDownloadSinks = ConcurrentHashMap<String, ActiveDownloadSink>()
     private val pendingAttemptAccountIds = ConcurrentHashMap<String, String>()
 
@@ -390,6 +391,12 @@ object DirectTelegramMtprotoManager {
         }
 
         @JavascriptInterface
+        fun onUploadProgress(uploadId: String, bytesSent: Long, totalBytes: Long) {
+            val cb = activeUploadProgressCallbacks[uploadId] ?: return
+            cb(bytesSent.coerceAtLeast(0L), totalBytes.coerceAtLeast(0L))
+        }
+
+        @JavascriptInterface
         fun onDownloadChunk(downloadId: String, base64Chunk: String) {
             val sink = activeDownloadSinks[downloadId] ?: return
             if (base64Chunk.isNotEmpty()) {
@@ -584,6 +591,7 @@ object DirectTelegramMtprotoManager {
 
         val uploadId = "up_" + UUID.randomUUID().toString().replace("-", "")
         pendingUploadFiles[uploadId] = file
+        activeUploadProgressCallbacks[uploadId] = onBytesSent
         try {
             val reqJson = buildString {
                 append("{")
@@ -675,6 +683,7 @@ object DirectTelegramMtprotoManager {
                 peer = "Saved Messages"
             )
         } finally {
+            activeUploadProgressCallbacks.remove(uploadId)
             pendingUploadFiles.remove(uploadId)
         }
     }

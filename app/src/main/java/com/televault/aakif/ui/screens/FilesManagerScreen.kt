@@ -87,6 +87,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -120,6 +121,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import com.televault.aakif.backup.CloudBackupProgressState
 import com.televault.aakif.backup.LocalDeviceMediaScanner
 import com.televault.aakif.backup.MediaIndexSyncEngine
 import com.televault.aakif.backup.SeekableChunkDescriptor
@@ -130,6 +132,7 @@ import com.televault.aakif.data.model.FileManagerSource
 import com.televault.aakif.data.model.FileSortField
 import com.televault.aakif.permissions.PermissionManager
 import com.televault.aakif.ui.components.FilesListShimmerSkeleton
+import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -179,7 +182,8 @@ fun FilesManagerScreen(
     onBulkToggleFavorite: (List<CloudVaultEntryEntity>) -> Unit = { list -> list.forEach(onToggleCloudFavorite) },
     initialSource: FileManagerSource? = null,
     initialCategory: FileCategoryFilter? = null,
-    initialNavNonce: Int = 0
+    initialNavNonce: Int = 0,
+    cloudProgress: CloudBackupProgressState = CloudBackupProgressState()
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -931,8 +935,49 @@ fun FilesManagerScreen(
                                         )
                                     }
                                     if (!item.isDirectory) {
-                                        IconButton(onClick = { onUploadLocalFile(item) }) {
-                                            Icon(Icons.Rounded.CloudUpload, contentDescription = "Upload to cloud", tint = MaterialTheme.colorScheme.primary)
+                                        val isItemUploading = cloudProgress.isRunning &&
+                                            cloudProgress.originalFileName.isNotBlank() &&
+                                            cloudProgress.originalFileName.equals(item.name, ignoreCase = true)
+                                        val isItemBackedUp = !isItemUploading && cloudEntries.any { ce ->
+                                            !ce.isTrashed &&
+                                                ce.originalFileName.equals(item.name, ignoreCase = true) &&
+                                                (item.sizeBytes <= 0L || ce.totalPlainSizeBytes == item.sizeBytes || ce.totalEncryptedSizeBytes >= item.sizeBytes)
+                                        }
+                                        if (isItemUploading) {
+                                            val pct = (cloudProgress.progressFraction * 100f).toInt().coerceIn(0, 100)
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("file_row_progress_ring")
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    progress = { cloudProgress.progressFraction.coerceIn(0.02f, 1f) },
+                                                    strokeWidth = 3.dp,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                    modifier = Modifier.size(30.dp)
+                                                )
+                                                Text(
+                                                    text = "$pct",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        } else {
+                                            IconButton(
+                                                onClick = { onUploadLocalFile(item) },
+                                                modifier = Modifier.testTag(
+                                                    if (isItemBackedUp) "file_row_backed_up" else "file_row_upload"
+                                                )
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isItemBackedUp) Icons.Rounded.CloudDone else Icons.Rounded.CloudUpload,
+                                                    contentDescription = if (isItemBackedUp) "Backed up" else "Upload to cloud",
+                                                    tint = if (isItemBackedUp) MintSuccess else MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
                                     }
                                 }

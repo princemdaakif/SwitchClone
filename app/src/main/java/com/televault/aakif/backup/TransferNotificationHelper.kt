@@ -27,6 +27,7 @@ object TransferNotificationHelper {
     private val lastNotifyMs = AtomicLong(0L)
     private var lastPausedState: Boolean? = null
     private var lastStage: CloudTransferStage? = null
+    private var lastPercent: Int = -1
 
     fun canPostNotifications(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -61,20 +62,23 @@ object TransferNotificationHelper {
     ) {
         if (!enabledByUser || !canPostNotifications(context)) return
         if (!state.isRunning) {
+            lastPercent = -1
             cancelLive(context)
             return
         }
 
+        val pct = (state.progressFraction * 100f).toInt().coerceIn(0, 100)
         val now = System.currentTimeMillis()
         val stateChanged = lastPausedState != state.isPaused || lastStage != state.stage
+        val significantJump = lastPercent < 0 || pct == 100 || kotlin.math.abs(pct - lastPercent) >= 5
         val prev = lastNotifyMs.get()
-        if (!stateChanged && now - prev < 350L) return
+        if (!stateChanged && !significantJump && now - prev < 350L) return
         lastNotifyMs.set(now)
         lastPausedState = state.isPaused
         lastStage = state.stage
+        lastPercent = pct
 
         ensureChannel(context)
-        val pct = (state.progressFraction * 100f).toInt().coerceIn(0, 100)
         val titlePrefix = if (isRestore) "TeleVault Restore" else "TeleVault Backup"
         val title = when {
             state.isPaused -> "$titlePrefix Paused ($pct%)"

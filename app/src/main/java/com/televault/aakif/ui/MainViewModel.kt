@@ -1999,6 +1999,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _uiNotice.value = "Uploaded ${manifest.parts.size} encrypted part(s) to Saved Messages"
                 TeleVaultStatusWidget.refreshAll(context, System.currentTimeMillis(), true)
+                refreshGalleryAndVaultIndex(remoteList = _remoteBackups.value)
                 refreshRemoteBackups()
                 refreshCleanerScan()
                 checkAndOfferFreeUpSpace()
@@ -2555,6 +2556,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getSessionDecryptPassword(): String = sessionDecryptPassword
+
+    fun resolveSavedVaultPassword(): String {
+        if (sessionDecryptPassword.isNotBlank()) return sessionDecryptPassword
+        val s = settings.value
+        val accountId = resolveEffectiveTelegramUserId(s.telegramUserId, s.telegramPhoneMasked, s.telegramChatLabel)
+        if (accountId.isNotBlank()) {
+            val savedChars = EncryptedVaultPrefs.loadVaultKeyForAccount(context, accountId)
+            if (savedChars != null && savedChars.isNotEmpty()) {
+                val resolved = String(savedChars)
+                savedChars.fill('\u0000')
+                if (resolved.isNotBlank()) {
+                    sessionDecryptPassword = resolved
+                    _needsVaultPasswordForAccount.value = false
+                    return resolved
+                }
+            }
+        }
+        val sealed = s.sealedSchedulePassphrase
+        if (sealed.isNotBlank()) {
+            val unsealedChars = KeystorePassphraseVault.unsealForSchedule(sealed)
+            if (unsealedChars != null && unsealedChars.isNotEmpty()) {
+                val resolved = String(unsealedChars)
+                unsealedChars.fill('\u0000')
+                if (resolved.isNotBlank()) {
+                    sessionDecryptPassword = resolved
+                    _needsVaultPasswordForAccount.value = false
+                    return resolved
+                }
+            }
+        }
+        return ""
+    }
 
     fun updatePhotoAlbumFilter(filter: PhotoAlbumFilter) {
         _photoAlbumFilter.value = filter

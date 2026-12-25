@@ -100,6 +100,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.televault.aakif.backup.CloudBackupCategory
 import com.televault.aakif.backup.CloudBackupManifest
+import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.backup.DirectTelegramMtprotoManager
 import com.televault.aakif.backup.TelegramRemoteBackupSummary
 import com.televault.aakif.data.local.CloudVaultEntryEntity
@@ -108,6 +109,7 @@ import com.televault.aakif.data.model.FileCategoryFilter
 import com.televault.aakif.data.model.FileManagerSource
 import com.televault.aakif.data.model.PhotoAlbumFilter
 import com.televault.aakif.ui.MainViewModel
+import com.televault.aakif.ui.components.GlobalFloatingTransferBar
 import com.televault.aakif.ui.components.GoogleAccountPopupDialog
 import com.televault.aakif.ui.components.computeStorageBreakdown
 import com.televault.aakif.ui.screens.ActiveMediaViewer
@@ -369,16 +371,37 @@ private fun TeleVaultAppRoot(
     var filesInitialCategory by remember { mutableStateOf<FileCategoryFilter?>(null) }
     var filesNavNonce by remember { mutableIntStateOf(0) }
 
+    val launchCloudBackupOrPrompt: (Uri?) -> Unit = { rawUri ->
+        if (!settings.telegramLinked) {
+            pendingSingleFileUploadUri = rawUri
+            showTelegramConnectDialog = true
+        } else {
+            val savedPw = viewModel.resolveSavedVaultPassword()
+            if (savedPw.isNotBlank()) {
+                cachedDecryptPassword = savedPw
+                viewModel.startCloudBackup(
+                    password = savedPw,
+                    incrementalOnly = settings.cloudIncrementalEnabled,
+                    storeForSchedule = true,
+                    rawLargeFileUri = rawUri
+                )
+            } else {
+                pendingSingleFileUploadUri = rawUri
+                showBackupPasswordDialog = true
+            }
+        }
+    }
+
     LaunchedEffect(incomingSharedUris) {
         if (incomingSharedUris.isNotEmpty()) {
-            if (incomingSharedUris.size == 1) {
-                pendingSingleFileUploadUri = incomingSharedUris.first()
+            val singleUri = if (incomingSharedUris.size == 1) {
+                incomingSharedUris.first()
             } else {
-                pendingSingleFileUploadUri = null
                 viewModel.setPickedCloudFiles(incomingSharedUris)
+                null
             }
-            showBackupPasswordDialog = true
             onConsumeSharedUris()
+            launchCloudBackupOrPrompt(singleUri)
         }
     }
 
@@ -798,7 +821,7 @@ private fun TeleVaultAppRoot(
                 onDownloadCloudItem = { item ->
                     val entry = cloudVaultEntries.firstOrNull { it.backupId == item.cloudBackupId }
                     if (entry != null) {
-                        val pw = viewModel.getSessionDecryptPassword()
+                        val pw = viewModel.resolveSavedVaultPassword()
                         if (pw.isNotBlank()) viewModel.downloadCloudVaultEntryToDownloads(entry, pw)
                         else pendingVaultPasswordAction = entry to true
                     }
@@ -948,6 +971,24 @@ private fun TeleVaultAppRoot(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             Column {
+                val showGlobalTransferBar = isTopLevelRoute && (
+                    cloudProgress.isRunning ||
+                        (cloudProgress.stage == CloudTransferStage.FAILED &&
+                            (cloudProgress.operationLabel.isNotBlank() || cloudProgress.originalFileName.isNotBlank()))
+                    )
+                AnimatedVisibility(
+                    visible = showGlobalTransferBar,
+                    enter = slideInVertically(tween(animDuration)) { it } + fadeIn(tween(animDuration)),
+                    exit = slideOutVertically(tween(animDuration)) { it } + fadeOut(tween(animDuration))
+                ) {
+                    GlobalFloatingTransferBar(
+                        state = cloudProgress,
+                        onTogglePause = { viewModel.togglePauseCloudTransfer() },
+                        onCancel = { viewModel.cancelCloudTransfer() },
+                        onRetry = { viewModel.retryActiveOrLastFailedTransfer() },
+                        onDismiss = { viewModel.dismissFailedCloudProgress() }
+                    )
+                }
                 val activeAudio = audioPlayerState
                 if (activeAudio != null && isTopLevelRoute) {
                     AudioMiniPlayerBar(
@@ -1104,8 +1145,7 @@ private fun TeleVaultAppRoot(
                         backupRuns = cloudBackupRuns,
                         restoreQueue = restoreQueueItems,
                         onBackUpNowClick = {
-                            pendingSingleFileUploadUri = null
-                            showBackupPasswordDialog = true
+                            launchCloudBackupOrPrompt(null)
                         },
                         onRetryQueueClick = { viewModel.retryBackupQueue() },
                         onRetryRunClick = { run -> viewModel.retryBackupRun(run) },
@@ -1144,7 +1184,7 @@ private fun TeleVaultAppRoot(
                             }
                         },
                         onOpenFileItem = { entry ->
-                            val pw = viewModel.getSessionDecryptPassword()
+                            val pw = viewModel.resolveSavedVaultPassword()
                             if (pw.isNotBlank()) viewModel.openCloudVaultEntryWithPassword(entry, pw)
                             else pendingVaultPasswordAction = entry to false
                         },
@@ -1178,7 +1218,8 @@ private fun TeleVaultAppRoot(
                         onBulkMoveToLocked = { items -> viewModel.moveGalleryItemsToLockedFolder(items) },
                         onBulkToggleFavorite = { items ->
                             items.forEach { viewModel.toggleGalleryFavorite(it.mediaKey, it.isFavorite) }
-                        }
+                        },
+                        cloudProgress = cloudProgress
                     )
                 }
 
@@ -1191,12 +1232,12 @@ private fun TeleVaultAppRoot(
                         onRefreshCloud = { viewModel.refreshRemoteBackups() },
                         onConnectTelegramClick = { showTelegramConnectDialog = true },
                         onOpenCloudEntry = { entry ->
-                            val pw = viewModel.getSessionDecryptPassword()
+                            val pw = viewModel.resolveSavedVaultPassword()
                             if (pw.isNotBlank()) viewModel.openCloudVaultEntryWithPassword(entry, pw)
                             else pendingVaultPasswordAction = entry to false
                         },
                         onDownloadCloudEntry = { entry ->
-                            val pw = viewModel.getSessionDecryptPassword()
+                            val pw = viewModel.resolveSavedVaultPassword()
                             if (pw.isNotBlank()) viewModel.downloadCloudVaultEntryToDownloads(entry, pw)
                             else pendingVaultPasswordAction = entry to true
                         },
@@ -1206,18 +1247,17 @@ private fun TeleVaultAppRoot(
                         onDeleteCloudEntries = { list -> viewModel.deleteCloudVaultEntries(list) },
                         onCreateVirtualFolder = { name, parent -> viewModel.createVirtualCloudFolder(name, parent) },
                         onUploadSingleFileUri = { uri ->
-                            pendingSingleFileUploadUri = uri
-                            showBackupPasswordDialog = true
+                            launchCloudBackupOrPrompt(uri)
                         },
                         onAddSafFolder = { uri -> viewModel.addSafFolder(uri) },
                         onOpenLocalFile = { item -> viewModel.openLocalStorageItem(item) },
                         onUploadLocalFile = { item ->
-                            pendingSingleFileUploadUri = if (item.contentUri.isNotBlank()) {
+                            val targetUri = if (item.contentUri.isNotBlank()) {
                                 Uri.parse(item.contentUri)
                             } else {
                                 Uri.fromFile(File(item.path))
                             }
-                            showBackupPasswordDialog = true
+                            launchCloudBackupOrPrompt(targetUri)
                         },
                         onDeleteLocalItems = { items -> viewModel.deleteLocalStorageItems(items) },
                         onMoveLocalItemsToLocked = { items -> viewModel.moveLocalStorageItemsToLockedFolder(items) },
@@ -1225,7 +1265,7 @@ private fun TeleVaultAppRoot(
                             if (entry.isAvailableOffline) {
                                 viewModel.unpinCloudFileOffline(entry)
                             } else {
-                                val pw = viewModel.getSessionDecryptPassword()
+                                val pw = viewModel.resolveSavedVaultPassword()
                                 if (pw.isNotBlank()) viewModel.pinCloudFileOffline(entry, pw)
                                 else pendingPinOfflineEntry = entry
                             }
@@ -1237,13 +1277,14 @@ private fun TeleVaultAppRoot(
                         onBulkToggleFavorite = { list -> viewModel.bulkToggleCloudFavorite(list) },
                         initialSource = filesInitialSource,
                         initialCategory = filesInitialCategory,
-                        initialNavNonce = filesNavNonce
+                        initialNavNonce = filesNavNonce,
+                        cloudProgress = cloudProgress
                     )
                 }
 
                 composable<RouteBackup> {
                     val runWithPassword: (String, (String) -> Unit) -> Unit = { title, action ->
-                        val pw = viewModel.getSessionDecryptPassword().ifBlank { cachedDecryptPassword }
+                        val pw = viewModel.resolveSavedVaultPassword().ifBlank { cachedDecryptPassword }
                         if (pw.isNotBlank()) action(pw)
                         else pendingAppDataPasswordAction = title to action
                     }
@@ -1264,8 +1305,7 @@ private fun TeleVaultAppRoot(
                         cloudProgress = cloudProgress,
                         onToggleGroup = { cats, enabled -> viewModel.toggleCloudCategoryGroup(cats, enabled) },
                         onBackUpNowClick = {
-                            pendingSingleFileUploadUri = null
-                            showBackupPasswordDialog = true
+                            launchCloudBackupOrPrompt(null)
                         },
                         onRestoreClick = { navigateToTopLevel(RouteFiles) },
                         onConnectTelegramClick = { showTelegramConnectDialog = true },
@@ -1390,9 +1430,9 @@ private fun TeleVaultAppRoot(
                         onVerifyPin = { pin -> viewModel.verifyAndUnlockWithPin(pin) },
                         onOpenFile = { entry ->
                             if (entry.verificationStatus == "LOCAL_LOCKED") {
-                                viewModel.openCloudVaultEntryWithPassword(entry, viewModel.getSessionDecryptPassword())
+                                viewModel.openCloudVaultEntryWithPassword(entry, viewModel.resolveSavedVaultPassword())
                             } else {
-                                val pw = viewModel.getSessionDecryptPassword()
+                                val pw = viewModel.resolveSavedVaultPassword()
                                 if (pw.isNotBlank()) viewModel.openCloudVaultEntryWithPassword(entry, pw)
                                 else pendingVaultPasswordAction = entry to false
                             }
@@ -1429,7 +1469,7 @@ private fun TeleVaultAppRoot(
                         offlineBudgetBytes = settings.cacheLimitPreset.maxBytes,
                         onToggleAutoPinFavorites = { enabled -> viewModel.setAutoPinFavoritesOffline(enabled) },
                         onOpenEntry = { entry ->
-                            val pw = viewModel.getSessionDecryptPassword()
+                            val pw = viewModel.resolveSavedVaultPassword()
                             if (pw.isNotBlank()) viewModel.openCloudVaultEntryWithPassword(entry, pw)
                             else pendingVaultPasswordAction = entry to false
                         },
@@ -1443,7 +1483,7 @@ private fun TeleVaultAppRoot(
                         duplicateEntries = duplicateCloudEntries,
                         largestEntries = largestCloudEntries,
                         onOpenEntry = { entry ->
-                            val pw = viewModel.getSessionDecryptPassword()
+                            val pw = viewModel.resolveSavedVaultPassword()
                             if (pw.isNotBlank()) viewModel.openCloudVaultEntryWithPassword(entry, pw)
                             else pendingVaultPasswordAction = entry to false
                         },

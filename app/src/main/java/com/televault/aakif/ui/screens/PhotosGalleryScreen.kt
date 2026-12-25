@@ -100,6 +100,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import androidx.compose.material3.CircularProgressIndicator
+import com.televault.aakif.backup.CloudBackupProgressState
 import com.televault.aakif.data.local.GalleryMediaEntity
 import com.televault.aakif.data.local.AppSettings
 import com.televault.aakif.data.model.MediaSyncState
@@ -135,7 +137,8 @@ fun PhotosGalleryScreen(
     onUpdatePhotoFolders: (String) -> Unit,
     onRequestFreeUpSpace: (List<GalleryMediaEntity>) -> Unit,
     onBulkMoveToLocked: (List<GalleryMediaEntity>) -> Unit = {},
-    onBulkToggleFavorite: (List<GalleryMediaEntity>) -> Unit = {}
+    onBulkToggleFavorite: (List<GalleryMediaEntity>) -> Unit = {},
+    cloudProgress: CloudBackupProgressState = CloudBackupProgressState()
 ) {
     var columnCount by remember { mutableIntStateOf(3) }
     var showAutoBackupSheet by remember { mutableStateOf(false) }
@@ -649,34 +652,57 @@ fun PhotosGalleryScreen(
                                         )
                                     }
 
-                                    // Sync Status Badge (Backed Up / Uploading / Cloud-Only)
-                                    val badgeIcon = when (entity.syncState) {
-                                        MediaSyncState.BACKED_UP -> Icons.Outlined.CloudDone
-                                        MediaSyncState.UPLOADING -> Icons.Outlined.CloudUpload
-                                        MediaSyncState.CLOUD_ONLY -> Icons.Rounded.CloudQueue
-                                        else -> Icons.Outlined.CloudOff
-                                    }
-                                    val badgeTint = when (entity.syncState) {
-                                        MediaSyncState.BACKED_UP -> Color(0xFF4ADE80)
-                                        MediaSyncState.UPLOADING -> Color(0xFF38BDF8)
-                                        MediaSyncState.CLOUD_ONLY -> Color(0xFF60A5FA)
-                                        else -> Color.White.copy(alpha = 0.65f)
-                                    }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .padding(4.dp)
-                                            .size(18.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.48f))
-                                    ) {
-                                        Icon(
-                                            imageVector = badgeIcon,
-                                            contentDescription = entity.syncState,
-                                            tint = badgeTint,
-                                            modifier = Modifier.size(12.dp)
+                                    // Sync Status Badge (Live Ring / Backed Up / Cloud-Only)
+                                    val isTileUploading = entity.syncState == MediaSyncState.UPLOADING || (
+                                        cloudProgress.isRunning &&
+                                            cloudProgress.originalFileName.isNotBlank() &&
+                                            cloudProgress.originalFileName.equals(entity.displayName, ignoreCase = true)
                                         )
+                                    if (isTileUploading) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(4.dp)
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.62f))
+                                        ) {
+                                            CircularProgressIndicator(
+                                                progress = { cloudProgress.progressFraction.coerceIn(0.05f, 1f) },
+                                                strokeWidth = 2.dp,
+                                                color = Color(0xFF38BDF8),
+                                                trackColor = Color.White.copy(alpha = 0.25f),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else {
+                                        val badgeIcon = when (entity.syncState) {
+                                            MediaSyncState.BACKED_UP -> Icons.Outlined.CloudDone
+                                            MediaSyncState.CLOUD_ONLY -> Icons.Rounded.CloudQueue
+                                            else -> Icons.Outlined.CloudOff
+                                        }
+                                        val badgeTint = when (entity.syncState) {
+                                            MediaSyncState.BACKED_UP -> Color(0xFF4ADE80)
+                                            MediaSyncState.CLOUD_ONLY -> Color(0xFF60A5FA)
+                                            else -> Color.White.copy(alpha = 0.65f)
+                                        }
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(4.dp)
+                                                .size(18.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.48f))
+                                        ) {
+                                            Icon(
+                                                imageVector = badgeIcon,
+                                                contentDescription = entity.syncState,
+                                                tint = badgeTint,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
