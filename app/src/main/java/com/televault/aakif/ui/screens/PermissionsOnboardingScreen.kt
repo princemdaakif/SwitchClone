@@ -62,8 +62,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -79,6 +81,7 @@ import com.televault.aakif.backup.RecoveryPhraseManager
 import com.televault.aakif.backup.ShizukuEngineStatus
 import com.televault.aakif.backup.TelegramMtprotoAuthStage
 import com.televault.aakif.backup.TelegramMtprotoAuthUiState
+import com.televault.aakif.permissions.PermissionGroupId
 import com.televault.aakif.permissions.PermissionItemUi
 import com.televault.aakif.permissions.PermissionManager
 import com.televault.aakif.ui.theme.MintSuccess
@@ -123,24 +126,58 @@ fun PermissionsOnboardingScreen(
         if (telegramLinked && step == 1) step = if (recoveryKeyConfigured) 3 else 2
     }
 
+    var resumeTick by remember { mutableIntStateOf(0) }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                resumeTick++
                 onRefreshPermissions()
-                onRecheckShizuku()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val runtimePermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { onRefreshPermissions() }
+    val settingsReturnLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        resumeTick++
+        onRefreshPermissions()
+    }
 
-    val mediaGranted = PermissionManager.isMediaStorageGranted(context)
-    val notificationsGranted = PermissionManager.isNotificationsGranted(context)
-    val batteryUnrestricted = PermissionManager.isBatteryOptimizationIgnored(context)
+    val mediaPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        resumeTick++
+        onRefreshPermissions()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionManager.isAllFilesAccessGranted(context)) {
+            runCatching {
+                settingsReturnLauncher.launch(PermissionManager.buildAllFilesAccessIntent(context))
+            }
+        }
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        resumeTick++
+        onRefreshPermissions()
+    }
+
+    val mediaGranted = remember(permissions, resumeTick) {
+        permissions.any {
+            (it.id == PermissionGroupId.STORAGE_MEDIA || it.id == PermissionGroupId.ALL_FILES_ACCESS) && it.isGranted
+        } || PermissionManager.isMediaStorageGranted(context)
+    }
+    val notificationsGranted = remember(permissions, resumeTick) {
+        permissions.firstOrNull { it.id == PermissionGroupId.NOTIFICATIONS }?.isGranted
+            ?: PermissionManager.isNotificationsGranted(context)
+    }
+    val batteryUnrestricted = remember(permissions, resumeTick) {
+        permissions.firstOrNull { it.id == PermissionGroupId.BATTERY_OPTIMIZATION }?.isGranted
+            ?: PermissionManager.isBatteryOptimizationIgnored(context)
+    }
     val shizukuConnected = shizukuStatus.activeMode != BackupAccessMode.STANDARD_NON_ROOT
 
     Box(
@@ -220,19 +257,36 @@ fun PermissionsOnboardingScreen(
                             batteryUnrestricted = batteryUnrestricted,
                             shizukuConnected = shizukuConnected,
                             onAllowMedia = {
-                                runtimePermLauncher.launch(PermissionManager.runtimePermissionsForDevice().toTypedArray())
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionManager.isAllFilesAccessGranted(context)) {
-                                    runCatching { context.startActivity(PermissionManager.buildAllFilesAccessIntent(context)) }
+                                val mediaPerms = PermissionManager.runtimeMediaPermissionsForDevice()
+                                val missingRuntime = mediaPerms.any { !PermissionManager.hasRuntimePermission(context, it) }
+                                if (missingRuntime) {
+                                    mediaPermLauncher.launch(mediaPerms.toTypedArray())
+                                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionManager.isAllFilesAccessGranted(context)) {
+                                    runCatching {
+                                        settingsReturnLauncher.launch(PermissionManager.buildAllFilesAccessIntent(context))
+                                    }
+                                } else {
+                                    resumeTick++
+                                    onRefreshPermissions()
                                 }
                             },
                             onAllowNotifications = {
-                                runtimePermLauncher.launch(PermissionManager.runtimePermissionsForDevice().toTypedArray())
+                                val notifPerms = PermissionManager.notificationPermissionsForDevice()
+                                if (notifPerms.isNotEmpty()) {
+                                    notifPermLauncher.launch(notifPerms.toTypedArray())
+                                } else {
+                                    resumeTick++
+                                    onRefreshPermissions()
+                                }
                             },
                             onAllowBattery = {
-                                runCatching { context.startActivity(PermissionManager.buildBatteryOptimizationIntent(context)) }
+                                runCatching {
+                                    settingsReturnLauncher.launch(PermissionManager.buildBatteryOptimizationIntent(context))
+                                }
                             },
                             onCheckShizuku = onRecheckShizuku,
                             onFinish = {
+                                resumeTick++
                                 onRefreshPermissions()
                                 onContinueToHome()
                             }
@@ -796,6 +850,15 @@ private fun SimplePermissionRow(
     onClick: () -> Unit,
     isOptional: Boolean = false
 ) {
+    val haptics = LocalHapticFeedback.current
+    var previousGranted by remember { mutableStateOf(granted) }
+    LaunchedEffect(granted) {
+        if (!previousGranted && granted) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        previousGranted = granted
+    }
+
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -830,12 +893,24 @@ private fun SimplePermissionRow(
             }
             Spacer(Modifier.width(8.dp))
             if (granted) {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "Allowed",
-                    tint = MintSuccess,
-                    modifier = Modifier.size(26.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MintSuccess.copy(alpha = 0.16f),
+                    modifier = Modifier.testTag("permission_allowed_badge_${title.lowercase().replace(Regex("[^a-z0-9]+"), "_")}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "Allowed ✓",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MintSuccess,
+                            maxLines = 1
+                        )
+                    }
+                }
             } else if (isOptional) {
                 TextButton(onClick = onClick) {
                     Text(actionLabel, maxLines = 1)

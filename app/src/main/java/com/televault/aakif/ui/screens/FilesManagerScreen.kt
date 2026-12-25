@@ -1,6 +1,7 @@
 package com.televault.aakif.ui.screens
 
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
@@ -94,8 +96,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -104,11 +108,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil.compose.AsyncImage
+import com.televault.aakif.backup.LocalDeviceMediaScanner
 import com.televault.aakif.backup.MediaIndexSyncEngine
 import com.televault.aakif.backup.SeekableChunkDescriptor
 import com.televault.aakif.data.local.CloudFolderEntity
@@ -116,6 +128,7 @@ import com.televault.aakif.data.local.CloudVaultEntryEntity
 import com.televault.aakif.data.model.FileCategoryFilter
 import com.televault.aakif.data.model.FileManagerSource
 import com.televault.aakif.data.model.FileSortField
+import com.televault.aakif.permissions.PermissionManager
 import com.televault.aakif.ui.components.FilesListShimmerSkeleton
 import com.televault.aakif.util.Formatters
 import kotlinx.coroutines.Dispatchers
@@ -128,7 +141,10 @@ data class LocalStorageItem(
     val isDirectory: Boolean,
     val sizeBytes: Long,
     val lastModifiedMillis: Long,
-    val mimeType: String
+    val mimeType: String,
+    val contentUri: String = "",
+    val folderItemCount: Int = 0,
+    val folderTag: String = ""
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -159,22 +175,73 @@ fun FilesManagerScreen(
         list.forEach { onMoveCloudEntry(it, folder) }
     },
     onBulkMoveToLocked: (List<CloudVaultEntryEntity>) -> Unit = { list -> list.forEach(onMoveToLocked) },
-    onBulkToggleFavorite: (List<CloudVaultEntryEntity>) -> Unit = { list -> list.forEach(onToggleCloudFavorite) }
+    onBulkToggleFavorite: (List<CloudVaultEntryEntity>) -> Unit = { list -> list.forEach(onToggleCloudFavorite) },
+    initialSource: FileManagerSource? = null,
+    initialCategory: FileCategoryFilter? = null,
+    initialNavNonce: Int = 0
 ) {
-    var activeSource by remember { mutableStateOf(FileManagerSource.CLOUD) }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var activeSource by remember { mutableStateOf(initialSource ?: FileManagerSource.CLOUD) }
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(FileCategoryFilter.ALL) }
+    var selectedCategory by remember { mutableStateOf(initialCategory ?: FileCategoryFilter.ALL) }
     var sortField by remember { mutableStateOf(FileSortField.DATE) }
     var sortAscending by remember { mutableStateOf(false) }
     var isGridView by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialNavNonce) {
+        if (initialNavNonce > 0) {
+            initialSource?.let { activeSource = it }
+            initialCategory?.let { selectedCategory = it }
+        }
+    }
 
     // Breadcrumb paths
     var currentCloudFolder by remember { mutableStateOf("/") }
     val rootStorageDir = remember { Environment.getExternalStorageDirectory() }
     var currentLocalDirPath by remember { mutableStateOf(rootStorageDir.absolutePath) }
     var localItems by remember { mutableStateOf<List<LocalStorageItem>>(emptyList()) }
-    var localRefreshTick by remember { mutableStateOf(0) }
+    var localRefreshTick by remember { mutableIntStateOf(0) }
+    var localPageOffset by remember { mutableIntStateOf(0) }
+    var localHasMore by remember { mutableStateOf(false) }
+    var isLoadingLocal by remember { mutableStateOf(false) }
+    var hasAllFilesAccess by remember { mutableStateOf(PermissionManager.isAllFilesAccessGranted(context)) }
+    var hasMediaAccess by remember { mutableStateOf(PermissionManager.isMediaStorageGranted(context)) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAllFilesAccess = PermissionManager.isAllFilesAccessGranted(context)
+                hasMediaAccess = PermissionManager.isMediaStorageGranted(context)
+                localRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val grantSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        hasAllFilesAccess = PermissionManager.isAllFilesAccessGranted(context)
+        hasMediaAccess = PermissionManager.isMediaStorageGranted(context)
+        localRefreshTick++
+    }
+
+    val grantRuntimeMediaLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasMediaAccess = PermissionManager.isMediaStorageGranted(context)
+        hasAllFilesAccess = PermissionManager.isAllFilesAccessGranted(context)
+        localRefreshTick++
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hasAllFilesAccess) {
+            runCatching {
+                grantSettingsLauncher.launch(PermissionManager.buildAllFilesAccessIntent(context))
+            }
+        }
+    }
 
     // Selection state
     var selectedCloudIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -199,23 +266,67 @@ fun FilesManagerScreen(
         if (uri != null) onAddSafFolder(uri)
     }
 
-    LaunchedEffect(activeSource, currentLocalDirPath, localRefreshTick) {
+    val usingMediaStoreQuery = activeSource == FileManagerSource.DEVICE &&
+        (selectedCategory != FileCategoryFilter.ALL || searchQuery.isNotBlank() || !hasAllFilesAccess)
+
+    LaunchedEffect(activeSource, currentLocalDirPath, selectedCategory, searchQuery, localRefreshTick, hasAllFilesAccess, hasMediaAccess) {
         if (activeSource == FileManagerSource.DEVICE) {
-            localItems = withContext(Dispatchers.IO) {
-                val dir = File(currentLocalDirPath)
-                if (!dir.exists() || !dir.isDirectory) return@withContext emptyList()
-                dir.listFiles().orEmpty()
-                    .filter { !it.name.startsWith(".") }
-                    .map { f ->
-                        LocalStorageItem(
-                            path = f.absolutePath,
-                            name = f.name,
-                            isDirectory = f.isDirectory,
-                            sizeBytes = if (f.isDirectory) 0L else f.length(),
-                            lastModifiedMillis = f.lastModified(),
-                            mimeType = if (f.isDirectory) "inode/directory" else MediaIndexSyncEngine.guessMimeType(f.name)
+            isLoadingLocal = true
+            localPageOffset = 0
+            try {
+                if (usingMediaStoreQuery) {
+                    val page = LocalDeviceMediaScanner.loadMediaStoreCategoryPage(
+                        context = context,
+                        category = selectedCategory,
+                        query = searchQuery,
+                        offset = 0,
+                        limit = 50
+                    )
+                    localItems = page.items
+                    localHasMore = page.hasMore
+                    localPageOffset = page.items.size
+                } else {
+                    val dirItems = LocalDeviceMediaScanner.loadDeviceDirectoryItems(currentLocalDirPath)
+                    if (dirItems.isNotEmpty() || hasAllFilesAccess) {
+                        localItems = dirItems
+                        localHasMore = false
+                    } else {
+                        val page = LocalDeviceMediaScanner.loadMediaStoreCategoryPage(
+                            context = context,
+                            category = FileCategoryFilter.ALL,
+                            query = "",
+                            offset = 0,
+                            limit = 50
                         )
+                        localItems = page.items
+                        localHasMore = page.hasMore
+                        localPageOffset = page.items.size
                     }
+                }
+            } finally {
+                isLoadingLocal = false
+            }
+        }
+    }
+
+    var loadMoreTrigger by remember { mutableIntStateOf(0) }
+    LaunchedEffect(loadMoreTrigger) {
+        if (loadMoreTrigger > 0 && activeSource == FileManagerSource.DEVICE && localHasMore && !isLoadingLocal) {
+            isLoadingLocal = true
+            try {
+                val page = LocalDeviceMediaScanner.loadMediaStoreCategoryPage(
+                    context = context,
+                    category = selectedCategory,
+                    query = searchQuery,
+                    offset = localPageOffset,
+                    limit = 50
+                )
+                val existingKeys = localItems.map { it.path }.toHashSet()
+                localItems = localItems + page.items.filter { it.path !in existingKeys }
+                localHasMore = page.hasMore
+                localPageOffset += page.items.size
+            } finally {
+                isLoadingLocal = false
             }
         }
     }
@@ -631,14 +742,64 @@ fun FilesManagerScreen(
                     }
                 }
             } else {
-                // Device Storage Browser
-                if (filteredLocalItems.isEmpty()) {
+                // Device Storage Browser (MediaStore categories + real /storage/emulated/0 directories)
+                if (isLoadingLocal && localItems.isEmpty()) {
+                    FilesListShimmerSkeleton(modifier = Modifier.weight(1f))
+                } else if (filteredLocalItems.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "Folder is empty or storage permission is needed",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Text(
+                                text = if (!hasAllFilesAccess && !hasMediaAccess) {
+                                    "Storage access needed"
+                                } else {
+                                    "No matching files found"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = if (!hasAllFilesAccess) {
+                                    "Grant storage access to browse device folders, PDFs, APKs, and WhatsApp files."
+                                } else {
+                                    "Try another category chip or folder."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            if (!hasAllFilesAccess || !hasMediaAccess) {
+                                Button(
+                                    onClick = {
+                                        val mediaPerms = PermissionManager.runtimeMediaPermissionsForDevice()
+                                        val missingRuntime = mediaPerms.any { !PermissionManager.hasRuntimePermission(context, it) }
+                                        if (missingRuntime) {
+                                            grantRuntimeMediaLauncher.launch(mediaPerms.toTypedArray())
+                                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                            runCatching {
+                                                grantSettingsLauncher.launch(PermissionManager.buildAllFilesAccessIntent(context))
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("files_grant_storage_button")
+                                ) {
+                                    Text("Grant Storage Access", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -648,6 +809,12 @@ fun FilesManagerScreen(
                     ) {
                         items(filteredLocalItems, key = { it.path }) { item ->
                             val isSelected = item.path in selectedLocalPaths
+                            val isImageOrVideo = !item.isDirectory && (item.mimeType.startsWith("image/") || item.mimeType.startsWith("video/"))
+                            val thumbModel: Any? = if (isImageOrVideo) {
+                                if (item.contentUri.isNotBlank()) Uri.parse(item.contentUri)
+                                else File(item.path).takeIf { it.exists() }
+                            } else null
+
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
@@ -676,32 +843,73 @@ fun FilesManagerScreen(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(40.dp)
+                                            .size(44.dp)
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
                                     ) {
-                                        Icon(
-                                            imageVector = if (isSelected) Icons.Rounded.CheckCircle
-                                            else if (item.isDirectory) Icons.Rounded.Folder
-                                            else iconForMime(item.mimeType, item.name),
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
+                                        if (!isSelected && thumbModel != null) {
+                                            AsyncImage(
+                                                model = thumbModel,
+                                                contentDescription = item.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (isSelected) Icons.Rounded.CheckCircle
+                                                else if (item.isDirectory) Icons.Rounded.Folder
+                                                else iconForMime(item.mimeType, item.name),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            text = if (item.isDirectory) "Folder • ${Formatters.formatTimestamp(item.lastModifiedMillis)}"
-                                            else "${Formatters.formatBytes(item.sizeBytes)} • ${Formatters.formatTimestamp(item.lastModifiedMillis)}",
+                                            text = if (item.isDirectory) {
+                                                buildString {
+                                                    append("${item.folderItemCount} item")
+                                                    if (item.folderItemCount != 1) append("s")
+                                                    if (item.sizeBytes > 0L) append(" • ${Formatters.formatBytes(item.sizeBytes)}")
+                                                }
+                                            } else {
+                                                buildString {
+                                                    append(Formatters.formatBytes(item.sizeBytes))
+                                                    if (item.folderTag.isNotBlank()) append(" • ${item.folderTag}")
+                                                    else append(" • ${Formatters.formatTimestamp(item.lastModifiedMillis)}")
+                                                }
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     if (!item.isDirectory) {
                                         IconButton(onClick = { onUploadLocalFile(item) }) {
                                             Icon(Icons.Rounded.CloudUpload, contentDescription = "Upload to cloud", tint = MaterialTheme.colorScheme.primary)
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (localHasMore) {
+                            item(key = "local_load_more") {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { loadMoreTrigger++ },
+                                        enabled = !isLoadingLocal,
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(if (isLoadingLocal) "Loading..." else "Load more files")
                                     }
                                 }
                             }

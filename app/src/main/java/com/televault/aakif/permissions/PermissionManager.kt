@@ -43,17 +43,8 @@ object PermissionManager {
 
     fun runtimePermissionsForDevice(): List<String> {
         val list = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            list += Manifest.permission.READ_MEDIA_IMAGES
-            list += Manifest.permission.READ_MEDIA_VIDEO
-            list += Manifest.permission.READ_MEDIA_AUDIO
-            list += Manifest.permission.POST_NOTIFICATIONS
-        } else {
-            list += Manifest.permission.READ_EXTERNAL_STORAGE
-            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
-                list += Manifest.permission.WRITE_EXTERNAL_STORAGE
-            }
-        }
+        list += runtimeMediaPermissionsForDevice()
+        list += notificationPermissionsForDevice()
         list += Manifest.permission.READ_CONTACTS
         list += Manifest.permission.WRITE_CONTACTS
         list += Manifest.permission.READ_CALL_LOG
@@ -61,15 +52,44 @@ object PermissionManager {
         return list.distinct()
     }
 
+    fun runtimeMediaPermissionsForDevice(): List<String> {
+        val list = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list += Manifest.permission.READ_MEDIA_IMAGES
+            list += Manifest.permission.READ_MEDIA_VIDEO
+            list += Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            list += Manifest.permission.READ_EXTERNAL_STORAGE
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+                list += Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }
+        }
+        return list
+    }
+
+    fun notificationPermissionsForDevice(): List<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            listOf(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            emptyList()
+        }
+    }
+
     fun hasRuntimePermission(context: Context, permission: String): Boolean {
         return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
     }
 
     fun isMediaStorageGranted(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+            return true
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            hasRuntimePermission(context, Manifest.permission.READ_MEDIA_IMAGES) &&
+            val fullMedia = hasRuntimePermission(context, Manifest.permission.READ_MEDIA_IMAGES) &&
                 hasRuntimePermission(context, Manifest.permission.READ_MEDIA_VIDEO) &&
                 hasRuntimePermission(context, Manifest.permission.READ_MEDIA_AUDIO)
+            val userSelected = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                hasRuntimePermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            fullMedia || userSelected
         } else {
             hasRuntimePermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
         }

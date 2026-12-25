@@ -81,6 +81,12 @@ enum class CacheLimitPreset(val label: String, val maxBytes: Long) {
     GB_1("1 GB", 1024L * 1024L * 1024L)
 }
 
+enum class WhatsAppBackupSchedule(val label: String, val intervalHours: Long) {
+    DAILY("Daily", 24L),
+    WEEKLY("Weekly", 24L * 7L),
+    MANUAL_ONLY("Manual Only", 0L)
+}
+
 object MediaSyncState {
     const val LOCAL_ONLY = "LOCAL_ONLY"
     const val UPLOADING = "UPLOADING"

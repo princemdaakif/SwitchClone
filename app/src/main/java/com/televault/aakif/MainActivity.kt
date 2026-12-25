@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -66,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,7 +83,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -95,6 +96,9 @@ import com.televault.aakif.backup.DirectTelegramMtprotoManager
 import com.televault.aakif.backup.TelegramRemoteBackupSummary
 import com.televault.aakif.data.local.CloudVaultEntryEntity
 import com.televault.aakif.data.local.GalleryMediaEntity
+import com.televault.aakif.data.model.FileCategoryFilter
+import com.televault.aakif.data.model.FileManagerSource
+import com.televault.aakif.data.model.PhotoAlbumFilter
 import com.televault.aakif.ui.MainViewModel
 import com.televault.aakif.ui.components.GoogleAccountPopupDialog
 import com.televault.aakif.ui.components.computeStorageBreakdown
@@ -184,6 +188,7 @@ private fun applyPreferredRefreshRate(activity: Activity, enabled: Boolean) {
 }
 
 class MainActivity : ComponentActivity() {
+    private val appViewModel: MainViewModel by viewModels()
     private val sharedUrisState = mutableStateOf<List<Uri>>(emptyList())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -192,7 +197,7 @@ class MainActivity : ComponentActivity() {
         applyPreferredRefreshRate(this, enabled = true)
         extractSharedUris(intent)
         setContent {
-            val viewModel: MainViewModel = viewModel()
+            val viewModel = appViewModel
             val settings by viewModel.settings.collectAsStateWithLifecycle()
 
             LaunchedEffect(settings.smooth120HzEnabled) {
@@ -206,6 +211,20 @@ class MainActivity : ComponentActivity() {
                     onConsumeSharedUris = { sharedUrisState.value = emptyList() }
                 )
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        appViewModel.refreshPermissions()
+        appViewModel.recheckEngineStatus(showNotice = false)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            appViewModel.refreshPermissions()
+            appViewModel.recheckEngineStatus(showNotice = false)
         }
     }
 
@@ -290,6 +309,9 @@ private fun TeleVaultAppRoot(
     val appUpdateInfo by viewModel.appUpdateInfo.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val freeUpSpacePrompt by viewModel.freeUpSpacePrompt.collectAsStateWithLifecycle()
+    val whatsappInstallations by viewModel.whatsappInstallations.collectAsStateWithLifecycle()
+    val appDataTargets by viewModel.appDataTargets.collectAsStateWithLifecycle()
+    val installedAppCandidates by viewModel.installedAppCandidates.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -304,6 +326,9 @@ private fun TeleVaultAppRoot(
                 }
                 Lifecycle.Event.ON_START -> {
                     viewModel.onAppForegrounded()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.refreshPermissions()
                 }
                 else -> Unit
             }
@@ -320,6 +345,7 @@ private fun TeleVaultAppRoot(
     var pendingUnlockRemote by remember { mutableStateOf<Pair<TelegramRemoteBackupSummary, Boolean>?>(null) }
     var pendingVaultPasswordAction by remember { mutableStateOf<Pair<CloudVaultEntryEntity, Boolean>?>(null) }
     var pendingPinOfflineEntry by remember { mutableStateOf<CloudVaultEntryEntity?>(null) }
+    var pendingAppDataPasswordAction by remember { mutableStateOf<Pair<String, (String) -> Unit>?>(null) }
     var cachedDecryptPassword by remember { mutableStateOf("") }
     var inspectedBackup by remember { mutableStateOf<TelegramRemoteBackupSummary?>(null) }
     var pendingRestoreWithChecklist by remember { mutableStateOf<PendingRestoreChecklistRequest?>(null) }
@@ -327,6 +353,9 @@ private fun TeleVaultAppRoot(
     var globalSearchQuery by remember { mutableStateOf("") }
     var openPermissionsAtStep2 by remember { mutableStateOf(false) }
     var selectedBackupDeviceModel by remember(settings.deviceName) { mutableStateOf(settings.deviceName) }
+    var filesInitialSource by remember { mutableStateOf<FileManagerSource?>(null) }
+    var filesInitialCategory by remember { mutableStateOf<FileCategoryFilter?>(null) }
+    var filesNavNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(incomingSharedUris) {
         if (incomingSharedUris.isNotEmpty()) {
@@ -651,6 +680,23 @@ private fun TeleVaultAppRoot(
         )
     }
 
+    val appDataPwReq = pendingAppDataPasswordAction
+    if (appDataPwReq != null) {
+        val (titleText, callback) = appDataPwReq
+        BackupPasswordPromptDialog(
+            title = titleText,
+            subtitle = "Enter your encryption password to encrypt or decrypt App Data in Telegram Saved Messages.",
+            showScheduleStoreOption = true,
+            confirmLabel = "Continue",
+            onConfirm = { password, _ ->
+                pendingAppDataPasswordAction = null
+                cachedDecryptPassword = password
+                callback(password)
+            },
+            onDismiss = { pendingAppDataPasswordAction = null }
+        )
+    }
+
     // Active built-in media & document viewers
     when (val viewer = activeMediaViewer) {
         is ActiveMediaViewer.Video -> {
@@ -920,7 +966,7 @@ private fun TeleVaultAppRoot(
                         onResetAuth = { viewModel.resetTelegramAuthFlow() },
                         onSaveRecoveryKey = { secret, type -> viewModel.saveVaultRecoveryKey(secret, type) },
                         onRefreshPermissions = { viewModel.refreshPermissions() },
-                        onRecheckShizuku = { viewModel.recheckEngineStatus() },
+                        onRecheckShizuku = { viewModel.recheckEngineStatus(showNotice = false) },
                         onContinueToHome = {
                             openPermissionsAtStep2 = false
                             viewModel.markSetupCompleted(true)
@@ -962,8 +1008,29 @@ private fun TeleVaultAppRoot(
                         onRetryQueueClick = { viewModel.retryBackupQueue() },
                         onRetryRunClick = { run -> viewModel.retryBackupRun(run) },
                         onDismissRunClick = { run -> viewModel.dismissBackupRun(run) },
-                        onOpenPhotosClick = { navigateToTopLevel(RoutePhotos) },
-                        onOpenFilesClick = { navigateToTopLevel(RouteFiles) },
+                        onOpenPhotosClick = {
+                            viewModel.updatePhotoAlbumFilter(PhotoAlbumFilter.ALL)
+                            navigateToTopLevel(RoutePhotos)
+                        },
+                        onOpenVideosClick = {
+                            viewModel.updatePhotoAlbumFilter(PhotoAlbumFilter.VIDEOS)
+                            navigateToTopLevel(RoutePhotos)
+                        },
+                        onOpenDocumentsClick = {
+                            filesInitialSource = FileManagerSource.DEVICE
+                            filesInitialCategory = FileCategoryFilter.DOCUMENTS
+                            filesNavNonce++
+                            navigateToTopLevel(RouteFiles)
+                        },
+                        onOpenAppBackupsClick = {
+                            viewModel.refreshAppDataBackups()
+                            navigateToTopLevel(RouteBackup)
+                        },
+                        onOpenFilesClick = {
+                            filesInitialSource = null
+                            filesInitialCategory = null
+                            navigateToTopLevel(RouteFiles)
+                        },
                         onOpenPhotoItem = { item ->
                             viewModel.openGalleryMediaItem(item, galleryMediaItems) { entry ->
                                 pendingVaultPasswordAction = entry to false
@@ -1033,7 +1100,11 @@ private fun TeleVaultAppRoot(
                         onAddSafFolder = { uri -> viewModel.addSafFolder(uri) },
                         onOpenLocalFile = { item -> viewModel.openLocalStorageItem(item) },
                         onUploadLocalFile = { item ->
-                            pendingSingleFileUploadUri = Uri.fromFile(File(item.path))
+                            pendingSingleFileUploadUri = if (item.contentUri.isNotBlank()) {
+                                Uri.parse(item.contentUri)
+                            } else {
+                                Uri.fromFile(File(item.path))
+                            }
                             showBackupPasswordDialog = true
                         },
                         onDeleteLocalItems = { items -> viewModel.deleteLocalStorageItems(items) },
@@ -1050,11 +1121,19 @@ private fun TeleVaultAppRoot(
                         onMoveToTrash = { list -> viewModel.moveCloudToTrash(list) },
                         onBulkMoveCloudEntries = { list, folder -> viewModel.bulkMoveCloudVaultEntries(list, folder) },
                         onBulkMoveToLocked = { list -> viewModel.bulkMoveCloudToLocked(list) },
-                        onBulkToggleFavorite = { list -> viewModel.bulkToggleCloudFavorite(list) }
+                        onBulkToggleFavorite = { list -> viewModel.bulkToggleCloudFavorite(list) },
+                        initialSource = filesInitialSource,
+                        initialCategory = filesInitialCategory,
+                        initialNavNonce = filesNavNonce
                     )
                 }
 
                 composable<RouteBackup> {
+                    val runWithPassword: (String, (String) -> Unit) -> Unit = { title, action ->
+                        val pw = viewModel.getSessionDecryptPassword().ifBlank { cachedDecryptPassword }
+                        if (pw.isNotBlank()) action(pw)
+                        else pendingAppDataPasswordAction = title to action
+                    }
                     DeviceBackupSimpleScreen(
                         deviceName = settings.deviceName,
                         telegramLinked = settings.telegramLinked,
@@ -1078,7 +1157,43 @@ private fun TeleVaultAppRoot(
                         onRestoreClick = { navigateToTopLevel(RouteFiles) },
                         onConnectTelegramClick = { showTelegramConnectDialog = true },
                         onTogglePauseCloud = { viewModel.togglePauseCloudTransfer() },
-                        onCancelCloud = { viewModel.cancelCloudTransfer() }
+                        onCancelCloud = { viewModel.cancelCloudTransfer() },
+                        whatsappInstallations = whatsappInstallations,
+                        whatsappSchedule = settings.whatsappSchedule,
+                        whatsappIncludeVideos = settings.whatsappIncludeVideos,
+                        whatsappWifiOnly = settings.whatsappWifiOnly,
+                        whatsappLastBackupMillis = settings.whatsappLastBackupMillis,
+                        whatsappLastBackupBytes = settings.whatsappLastBackupBytes,
+                        appDataTargets = appDataTargets,
+                        installedAppCandidates = installedAppCandidates,
+                        onRefreshAppDataBackups = { viewModel.refreshAppDataBackups() },
+                        onUpdateWhatsAppSchedule = { viewModel.updateWhatsAppSchedule(it) },
+                        onUpdateWhatsAppIncludeVideos = { viewModel.updateWhatsAppIncludeVideos(it) },
+                        onUpdateWhatsAppWifiOnly = { viewModel.updateWhatsAppWifiOnly(it) },
+                        onBackupWhatsAppNow = { info ->
+                            runWithPassword("Back Up ${info.displayName}") { pw ->
+                                viewModel.backupWhatsAppNow(info, pw)
+                            }
+                        },
+                        onRestoreWhatsAppToPhone = { info ->
+                            runWithPassword("Restore ${info.displayName}") { pw ->
+                                viewModel.restoreWhatsAppToPhone(info, pw)
+                            }
+                        },
+                        onAddThirdPartyAppTarget = { app, useData ->
+                            viewModel.addThirdPartyAppTarget(app, useData)
+                        },
+                        onAddCustomFolderTarget = { uri ->
+                            viewModel.addCustomFolderBackupTarget(uri)
+                        },
+                        onBackupAppDataTarget = { target ->
+                            runWithPassword("Back Up ${target.label}") { pw ->
+                                viewModel.backupAppDataTarget(target, pw)
+                            }
+                        },
+                        onRemoveAppDataTarget = { targetId ->
+                            viewModel.removeAppDataTarget(targetId)
+                        }
                     )
                 }
 

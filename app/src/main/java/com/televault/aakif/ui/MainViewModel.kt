@@ -5,8 +5,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.televault.aakif.backup.AppDataBackupManager
+import com.televault.aakif.backup.AppDataBackupTarget
 import com.televault.aakif.backup.ArchiveInspectorHelper
 import com.televault.aakif.backup.BackupAccessMode
 import com.televault.aakif.backup.BackupAppEntry
@@ -21,6 +24,7 @@ import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.backup.DailyPhotosBackupWorker
 import com.televault.aakif.backup.DirectTelegramMtprotoManager
 import com.televault.aakif.backup.ExtrasBackupSummary
+import com.televault.aakif.backup.InstalledAppCandidate
 import com.televault.aakif.backup.KeystorePassphraseVault
 import com.televault.aakif.backup.MasterIndexRecoveryEngine
 import com.televault.aakif.backup.MediaIndexSyncEngine
@@ -41,6 +45,7 @@ import com.televault.aakif.backup.TelegramMtprotoAuthUiState
 import com.televault.aakif.backup.TelegramRemoteBackupSummary
 import com.televault.aakif.backup.ThumbnailHelper
 import com.televault.aakif.backup.VaultCacheManager
+import com.televault.aakif.backup.WhatsAppInstallationInfo
 import com.televault.aakif.data.clone.CloneDataHelpers
 import com.televault.aakif.data.local.AppDatabase
 import com.televault.aakif.data.local.AppSettings
@@ -60,6 +65,7 @@ import com.televault.aakif.data.model.PhotoAlbumFilter
 import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.data.model.ThemeAccentPreset
 import com.televault.aakif.data.model.ThemeMode
+import com.televault.aakif.data.model.WhatsAppBackupSchedule
 import com.televault.aakif.permissions.PermissionItemUi
 import com.televault.aakif.permissions.PermissionManager
 import com.televault.aakif.system.TeleVaultStatusWidget
@@ -82,6 +88,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -142,6 +152,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _extrasBackupSummary = MutableStateFlow(ExtrasBackupSummary())
     val extrasBackupSummary: StateFlow<ExtrasBackupSummary> = _extrasBackupSummary.asStateFlow()
+
+    private val _whatsappInstallations = MutableStateFlow<List<WhatsAppInstallationInfo>>(emptyList())
+    val whatsappInstallations: StateFlow<List<WhatsAppInstallationInfo>> = _whatsappInstallations.asStateFlow()
+
+    private val _installedAppCandidates = MutableStateFlow<List<InstalledAppCandidate>>(emptyList())
+    val installedAppCandidates: StateFlow<List<InstalledAppCandidate>> = _installedAppCandidates.asStateFlow()
+
+    val appDataTargets: StateFlow<List<AppDataBackupTarget>> = settings
+        .map { AppDataBackupManager.decodeTargets(it.appDataTargetsJson) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _isScanningBackups = MutableStateFlow(false)
     val isScanningBackups: StateFlow<Boolean> = _isScanningBackups.asStateFlow()
@@ -363,6 +383,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshPermissions()
             refreshEngineStatus()
             refreshStorageMetrics()
+            refreshAppDataBackups()
             refreshGalleryAndVaultIndex(remoteList = emptyList())
             purgeExpiredTrash()
             refreshCleanerScan()
@@ -657,11 +678,309 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun recheckEngineStatus() {
+    fun recheckEngineStatus(showNotice: Boolean = true) {
         viewModelScope.launch {
             val status = BackupEngine.inspectEngineStatus(context)
             _shizukuStatus.value = status
-            _uiNotice.value = status.summaryLabel
+            if (showNotice) {
+                _uiNotice.value = status.summaryLabel
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // WhatsApp (Google Drive Style) & Third-Party App Data Backup / Restore
+    // -------------------------------------------------------------------------
+    fun refreshAppDataBackups() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _whatsappInstallations.value = AppDataBackupManager.detectWhatsAppInstallations(context)
+            _installedAppCandidates.value = AppDataBackupManager.listThirdPartyAppCandidates(context)
+        }
+    }
+
+    fun updateWhatsAppSchedule(schedule: WhatsAppBackupSchedule) {
+        viewModelScope.launch {
+            settingsRepo.setWhatsAppSchedule(schedule)
+            val mode = when (schedule) {
+                WhatsAppBackupSchedule.DAILY -> BackupScheduleMode.DAILY
+                WhatsAppBackupSchedule.WEEKLY -> BackupScheduleMode.WEEKLY
+                WhatsAppBackupSchedule.MANUAL_ONLY -> settings.value.cloudScheduleMode
+            }
+            if (schedule != WhatsAppBackupSchedule.MANUAL_ONLY) {
+                TelegramBackupWorker.schedule(
+                    context = context,
+                    mode = mode,
+                    wifiOnly = settings.value.whatsappWifiOnly,
+                    targetHour = settings.value.cloudScheduleHour,
+                    targetMinute = settings.value.cloudScheduleMinute
+                )
+            }
+            _uiNotice.value = "WhatsApp backup schedule: ${schedule.label}"
+        }
+    }
+
+    fun updateWhatsAppIncludeVideos(includeVideos: Boolean) {
+        viewModelScope.launch { settingsRepo.setWhatsAppIncludeVideos(includeVideos) }
+    }
+
+    fun updateWhatsAppWifiOnly(wifiOnly: Boolean) {
+        viewModelScope.launch { settingsRepo.setWhatsAppWifiOnly(wifiOnly) }
+    }
+
+    fun addThirdPartyAppTarget(candidate: InstalledAppCandidate, useDataFolder: Boolean) {
+        viewModelScope.launch {
+            val current = AppDataBackupManager.decodeTargets(settings.value.appDataTargetsJson).toMutableList()
+            val id = if (useDataFolder) "data:${candidate.packageName}" else "media:${candidate.packageName}"
+            if (current.any { it.id == id }) {
+                _uiNotice.value = "${candidate.appName} is already added"
+                return@launch
+            }
+            val path = if (useDataFolder) candidate.dataFolderPath else candidate.mediaFolderPath
+            current += AppDataBackupTarget(
+                id = id,
+                label = candidate.appName,
+                packageName = candidate.packageName,
+                folderPath = path,
+                requiresShizuku = useDataFolder
+            )
+            settingsRepo.setAppDataTargetsJson(AppDataBackupManager.encodeTargets(current))
+            _uiNotice.value = "Added ${candidate.appName}"
+        }
+    }
+
+    fun addCustomFolderBackupTarget(treeUri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val label = runCatching {
+                DocumentsContract.getTreeDocumentId(treeUri).substringAfter(':').substringAfterLast('/')
+            }.getOrDefault("Custom Folder").ifBlank { "Custom Folder" }
+            val current = AppDataBackupManager.decodeTargets(settings.value.appDataTargetsJson).toMutableList()
+            val uriStr = treeUri.toString()
+            if (current.none { it.treeUri == uriStr }) {
+                current += AppDataBackupTarget(
+                    id = "folder:${UUID.randomUUID().toString().take(8)}",
+                    label = label,
+                    folderPath = label,
+                    treeUri = uriStr,
+                    requiresShizuku = false
+                )
+                settingsRepo.setAppDataTargetsJson(AppDataBackupManager.encodeTargets(current))
+            }
+            addSafFolder(treeUri)
+        }
+    }
+
+    fun removeAppDataTarget(targetId: String) {
+        viewModelScope.launch {
+            val current = AppDataBackupManager.decodeTargets(settings.value.appDataTargetsJson)
+                .filterNot { it.id == targetId }
+            settingsRepo.setAppDataTargetsJson(AppDataBackupManager.encodeTargets(current))
+        }
+    }
+
+    fun backupWhatsAppNow(info: WhatsAppInstallationInfo, password: String) {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) {
+            _uiNotice.value = "Sign in to Telegram Saved Messages first."
+            return
+        }
+        rememberSessionDecryptPassword(password)
+        val pwChars = password.toCharArray()
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                AppDataBackupManager.collectWhatsAppItems(info, includeVideos = s.whatsappIncludeVideos)
+            }
+            if (items.isEmpty()) {
+                pwChars.fill('\u0000')
+                _uiNotice.value = "Grant All Files Access or open ${info.displayName} first — no readable local backup files found."
+                return@launch
+            }
+            val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+            val archiveName = "${info.displayName.replace(" ", "_")}_Backup_${dateStamp}.zip"
+            val res = cloudBackupEngine.performCloudBackup(
+                backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+                sessionToken = s.telegramSessionToken,
+                deviceName = s.deviceName,
+                password = pwChars,
+                selectedCategories = setOf(CloudBackupCategory.APPS_DATA),
+                incrementalOnly = true,
+                wifiOnly = s.whatsappWifiOnly,
+                pickedFileUris = emptyList(),
+                accessMode = backupAccessMode.value,
+                requestedChunkBytes = s.telegramChunkPreset.sizeBytes,
+                customCollectedItems = archiveName to items
+            ) { state -> _cloudProgress.value = state }
+            pwChars.fill('\u0000')
+            res.onSuccess { manifest ->
+                settingsRepo.recordWhatsAppBackup(
+                    timestampMillis = manifest.createdAtMillis,
+                    sizeBytes = manifest.plainArchiveSizeBytes,
+                    backupId = manifest.backupId
+                )
+                refreshRemoteBackups()
+                refreshAppDataBackups()
+                _uiNotice.value = "${info.displayName} backup complete (${manifest.itemCount} file(s))"
+            }.onFailure { err ->
+                _cloudProgress.value = _cloudProgress.value.copy(
+                    isRunning = false,
+                    stage = CloudTransferStage.FAILED,
+                    errorMessage = err.message
+                )
+                _uiNotice.value = err.message ?: "${info.displayName} backup failed"
+            }
+        }
+    }
+
+    fun restoreWhatsAppToPhone(info: WhatsAppInstallationInfo, password: String) {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) {
+            _uiNotice.value = "Sign in to Telegram Saved Messages first."
+            return
+        }
+        rememberSessionDecryptPassword(password)
+        val pwChars = password.toCharArray()
+        viewModelScope.launch {
+            val targetIdPrefix = info.displayName.replace(" ", "_") + "_Backup_"
+            val entry = withContext(Dispatchers.IO) {
+                val bySavedId = s.whatsappLastBackupId.takeIf { it.isNotBlank() }?.let { vaultDao.getById(it) }
+                bySavedId ?: cloudVaultEntries.value
+                    .filter { it.originalFileName.startsWith(targetIdPrefix, ignoreCase = true) || it.originalFileName.contains("WhatsApp", ignoreCase = true) }
+                    .maxByOrNull { it.createdAtMillis }
+            }
+            if (entry == null) {
+                pwChars.fill('\u0000')
+                _uiNotice.value = "No ${info.displayName} cloud backup found yet."
+                return@launch
+            }
+            val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
+            if (chunks.isEmpty()) {
+                pwChars.fill('\u0000')
+                _uiNotice.value = "Backup chunks unavailable for ${entry.originalFileName}."
+                return@launch
+            }
+            val tempZip = File(context.cacheDir, "wa_restore_${entry.backupId}.zip")
+            _cloudProgress.value = CloudBackupProgressState(
+                isRunning = true,
+                backupId = entry.backupId,
+                originalFileName = entry.originalFileName,
+                stage = CloudTransferStage.DOWNLOADING_PARTS,
+                operationLabel = "Restoring ${info.displayName}",
+                phaseLabel = "Downloading & decrypting ${chunks.size} part(s)...",
+                totalParts = chunks.size,
+                totalBytes = entry.totalPlainSizeBytes
+            )
+            val dl = ParallelChunkDownloader.downloadDecryptAndMerge(
+                context = context,
+                telegramClient = telegramClient,
+                backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+                sessionToken = s.telegramSessionToken,
+                backupId = entry.backupId,
+                chunks = chunks,
+                password = pwChars,
+                outputFile = tempZip,
+                expectedPlainSha256 = entry.sha256,
+                parallelStreams = s.parallelDownloadStreams,
+                maxCacheBytes = s.cacheLimitPreset.maxBytes
+            ) { done, total, msg ->
+                _cloudProgress.value = _cloudProgress.value.copy(
+                    isRunning = true,
+                    completedParts = done,
+                    totalParts = total,
+                    phaseLabel = msg,
+                    progressFraction = if (total > 0) (done.toFloat() / total) * 0.8f else 0.1f
+                )
+            }
+            pwChars.fill('\u0000')
+
+            dl.onSuccess { zipFile ->
+                val extractRes = AppDataBackupManager.restoreWhatsAppZipArchive(zipFile, info)
+                runCatching { zipFile.delete() }
+                _cloudProgress.value = CloudBackupProgressState()
+                extractRes.onSuccess { count ->
+                    refreshAppDataBackups()
+                    _uiNotice.value = "Restored $count ${info.displayName} file(s) to ${info.rootDirPath}"
+                }.onFailure { err ->
+                    _uiNotice.value = err.message ?: "Could not extract WhatsApp files"
+                }
+            }.onFailure { err ->
+                runCatching { tempZip.delete() }
+                _cloudProgress.value = _cloudProgress.value.copy(
+                    isRunning = false,
+                    stage = CloudTransferStage.FAILED,
+                    errorMessage = err.message
+                )
+                _uiNotice.value = err.message ?: "WhatsApp restore failed"
+            }
+        }
+    }
+
+    fun backupAppDataTarget(target: AppDataBackupTarget, password: String) {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) {
+            _uiNotice.value = "Sign in to Telegram Saved Messages first."
+            return
+        }
+        rememberSessionDecryptPassword(password)
+        val pwChars = password.toCharArray()
+        viewModelScope.launch {
+            val collectedRes = AppDataBackupManager.collectAppDataTargetItems(
+                context = context,
+                target = target,
+                accessMode = backupAccessMode.value
+            )
+            val items = collectedRes.getOrElse { err ->
+                pwChars.fill('\u0000')
+                _uiNotice.value = err.message ?: "Unable to read ${target.label}"
+                return@launch
+            }
+            if (items.isEmpty()) {
+                pwChars.fill('\u0000')
+                _uiNotice.value = "No readable files found in ${target.label}"
+                return@launch
+            }
+            val safeName = target.label.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+            val archiveName = "AppData_${safeName}_${dateStamp}.zip"
+            val res = cloudBackupEngine.performCloudBackup(
+                backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER },
+                sessionToken = s.telegramSessionToken,
+                deviceName = s.deviceName,
+                password = pwChars,
+                selectedCategories = setOf(CloudBackupCategory.APPS_DATA),
+                incrementalOnly = true,
+                wifiOnly = s.cloudWifiOnly,
+                pickedFileUris = emptyList(),
+                accessMode = backupAccessMode.value,
+                requestedChunkBytes = s.telegramChunkPreset.sizeBytes,
+                customCollectedItems = archiveName to items
+            ) { state -> _cloudProgress.value = state }
+            pwChars.fill('\u0000')
+            res.onSuccess { manifest ->
+                val updated = AppDataBackupManager.decodeTargets(settings.value.appDataTargetsJson).map {
+                    if (it.id == target.id) {
+                        it.copy(
+                            lastBackupMillis = manifest.createdAtMillis,
+                            lastBackupBytes = manifest.plainArchiveSizeBytes,
+                            lastBackupId = manifest.backupId
+                        )
+                    } else it
+                }
+                settingsRepo.setAppDataTargetsJson(AppDataBackupManager.encodeTargets(updated))
+                refreshRemoteBackups()
+                _uiNotice.value = "Backed up ${target.label} (${manifest.itemCount} file(s))"
+            }.onFailure { err ->
+                _cloudProgress.value = _cloudProgress.value.copy(
+                    isRunning = false,
+                    stage = CloudTransferStage.FAILED,
+                    errorMessage = err.message
+                )
+                _uiNotice.value = err.message ?: "${target.label} backup failed"
+            }
         }
     }
 
@@ -1660,8 +1979,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var count = 0
             items.forEach { item ->
                 val f = File(item.path)
-                if (f.exists() && runCatching { if (f.isDirectory) f.deleteRecursively() else f.delete() }.getOrDefault(false)) {
+                val deletedFile = f.exists() && runCatching {
+                    if (f.isDirectory) f.deleteRecursively() else f.delete()
+                }.getOrDefault(false)
+                if (deletedFile) {
                     count++
+                } else if (item.contentUri.isNotBlank()) {
+                    val deletedUri = runCatching {
+                        context.contentResolver.delete(Uri.parse(item.contentUri), null, null) > 0
+                    }.getOrDefault(false)
+                    if (deletedUri) count++
                 }
             }
             _uiNotice.value = "Deleted $count local item(s)"
@@ -1673,11 +2000,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openLocalStorageItem(item: LocalStorageItem) {
         val file = File(item.path)
-        if (!file.exists()) {
-            _uiNotice.value = "File no longer exists"
-            return
+        val hasDirectFile = file.exists() && file.canRead()
+        val uri = when {
+            item.contentUri.isNotBlank() -> Uri.parse(item.contentUri)
+            hasDirectFile -> Uri.fromFile(file)
+            else -> {
+                _uiNotice.value = "File no longer accessible"
+                return
+            }
         }
-        val uri = Uri.fromFile(file)
         val mime = item.mimeType
         val ext = item.name.substringAfterLast('.', "").lowercase()
         when {
@@ -1705,13 +2036,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     initialIndex = 0
                 )
             }
-            ext == "pdf" -> _activeMediaViewer.value = ActiveMediaViewer.Pdf(item.name, file)
-            mime.startsWith("text/") || ext in setOf("json", "xml", "log", "md", "csv", "kt", "java", "py", "js", "ts", "yml", "yaml") -> {
-                _activeMediaViewer.value = ActiveMediaViewer.TextCode(item.name, file)
-            }
-            ext == "apk" -> installApk(item.path)
-            ArchiveInspectorHelper.isSupportedArchive(item.name) -> {
-                _activeMediaViewer.value = ActiveMediaViewer.Archive(item.name, file)
+            ext == "pdf" || mime.startsWith("text/") ||
+                ext in setOf("json", "xml", "log", "md", "csv", "kt", "java", "py", "js", "ts", "yml", "yaml", "apk") ||
+                ArchiveInspectorHelper.isSupportedArchive(item.name) -> {
+                viewModelScope.launch {
+                    val targetFile = if (hasDirectFile) {
+                        file
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            val cached = File(context.cacheDir, "preview_${item.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")}")
+                            runCatching {
+                                context.contentResolver.openInputStream(uri)?.use { input ->
+                                    cached.outputStream().use { out -> input.copyTo(out) }
+                                }
+                                cached.takeIf { it.exists() && it.length() > 0L }
+                            }.getOrNull()
+                        }
+                    }
+                    if (targetFile == null) {
+                        _uiNotice.value = "Unable to open ${item.name}"
+                        return@launch
+                    }
+                    when {
+                        ext == "pdf" -> _activeMediaViewer.value = ActiveMediaViewer.Pdf(item.name, targetFile)
+                        ext == "apk" -> installApk(targetFile.absolutePath)
+                        ArchiveInspectorHelper.isSupportedArchive(item.name) -> _activeMediaViewer.value = ActiveMediaViewer.Archive(item.name, targetFile)
+                        else -> _activeMediaViewer.value = ActiveMediaViewer.TextCode(item.name, targetFile)
+                    }
+                }
             }
             else -> _uiNotice.value = "Preview not supported for .$ext — upload or open externally"
         }

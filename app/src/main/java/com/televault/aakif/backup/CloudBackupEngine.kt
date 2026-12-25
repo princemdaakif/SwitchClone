@@ -117,6 +117,7 @@ class CloudBackupEngine(
         requestedChunkBytes: Long = BackupCryptoEngine.DEFAULT_MAX_PART_BYTES,
         rawLargeFileUri: Uri? = null,
         resumeRunId: String? = null,
+        customCollectedItems: Pair<String, List<CollectedBackupSourceItem>>? = null,
         onProgress: (CloudBackupProgressState) -> Unit
     ): Result<CloudBackupManifest> = withContext(Dispatchers.IO) {
         if (!isOperationActive.compareAndSet(false, true)) {
@@ -128,7 +129,7 @@ class CloudBackupEngine(
         try {
             runCatching {
                 require(password.isNotEmpty()) { "Set or enter your backup encryption password first." }
-                if (rawLargeFileUri == null) {
+                if (rawLargeFileUri == null && customCollectedItems == null) {
                     require(selectedCategories.isNotEmpty()) { "Select at least one category to back up." }
                 }
                 if (wifiOnly && !isWifiConnected()) {
@@ -182,6 +183,100 @@ class CloudBackupEngine(
                         sizeBytes = sourceArchive.length(),
                         sha256 = fileSha
                     )
+                } else if (customCollectedItems != null) {
+                    originalFileName = customCollectedItems.first
+                    backupModeLabel = if (incrementalOnly) "INCREMENTAL" else "APP_DATA"
+                    sourceArchive = File(workDir, originalFileName)
+                    val existingIndex = if (incrementalOnly) {
+                        dao.getAllIncrementalEntries().associateBy { it.itemKey }
+                    } else emptyMap()
+                    val seenFileHashes = HashMap<String, String>()
+                    val items = customCollectedItems.second
+                    require(items.isNotEmpty()) { "No readable files found to back up." }
+
+                    onProgress(
+                        CloudBackupProgressState(
+                            isRunning = true,
+                            backupId = backupId,
+                            originalFileName = originalFileName,
+                            stage = CloudTransferStage.ARCHIVING,
+                            operationLabel = "Archiving $originalFileName",
+                            phaseLabel = "Scanning ${items.size} file(s) with SHA-256 sync...",
+                            progressFraction = 0.08f
+                        )
+                    )
+
+                    SafeZipWriter(sourceArchive).use { zip ->
+                        items.forEachIndexed { idx, item ->
+                            checkPauseAndCancel()
+                            if (idx % 20 == 0) {
+                                onProgress(
+                                    CloudBackupProgressState(
+                                        isRunning = true,
+                                        backupId = backupId,
+                                        originalFileName = originalFileName,
+                                        stage = CloudTransferStage.ARCHIVING,
+                                        operationLabel = "Archiving $originalFileName",
+                                        phaseLabel = "Processed $idx of ${items.size} file(s)...",
+                                        progressFraction = 0.08f + (0.22f * idx.toFloat() / items.size.coerceAtLeast(1))
+                                    )
+                                )
+                            }
+                            val prev = existingIndex[item.itemKey]
+                            if (incrementalOnly && prev != null &&
+                                prev.sizeBytes == item.sizeBytes &&
+                                prev.lastModifiedMillis == item.lastModifiedMillis &&
+                                item.lastModifiedMillis > 0L
+                            ) {
+                                skippedUnchanged++
+                                return@forEachIndexed
+                            }
+
+                            val sha = item.openStream()?.use { CloudCategoryScanner.computeStreamSha256(it) }
+                                ?: return@forEachIndexed
+                            if (incrementalOnly && prev != null && prev.sha256 == sha) {
+                                skippedUnchanged++
+                                return@forEachIndexed
+                            }
+
+                            val dupTarget = seenFileHashes[sha]
+                            if (dupTarget != null) {
+                                deduplicatedCount++
+                                savedDuplicateBytes += item.sizeBytes
+                                manifestEntries += CloudManifestEntry(
+                                    zipEntryPath = dupTarget,
+                                    displayName = item.displayName,
+                                    categoryId = item.category.id,
+                                    sourceUriOrPath = item.itemKey,
+                                    sizeBytes = item.sizeBytes,
+                                    sha256 = sha,
+                                    isDuplicateSkipped = true
+                                )
+                                return@forEachIndexed
+                            }
+
+                            val written = item.openStream()?.use { zip.addStream(item.zipEntryPath, it) } ?: 0L
+                            if (written > 0L) {
+                                seenFileHashes[sha] = item.zipEntryPath
+                                manifestEntries += CloudManifestEntry(
+                                    zipEntryPath = item.zipEntryPath,
+                                    displayName = item.displayName,
+                                    categoryId = item.category.id,
+                                    sourceUriOrPath = item.itemKey,
+                                    sizeBytes = written,
+                                    sha256 = sha
+                                )
+                                newIndexUpdates += IncrementalFileIndexEntity(
+                                    itemKey = item.itemKey,
+                                    categoryId = item.category.id,
+                                    sizeBytes = item.sizeBytes,
+                                    lastModifiedMillis = item.lastModifiedMillis,
+                                    sha256 = sha,
+                                    lastBackupId = backupId
+                                )
+                            }
+                        }
+                    }
                 } else {
                     val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                     originalFileName = "Complete_Backup_$dateStamp.zip"

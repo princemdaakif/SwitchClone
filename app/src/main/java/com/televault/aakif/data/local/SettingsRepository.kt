@@ -21,6 +21,7 @@ import com.televault.aakif.data.model.CacheLimitPreset
 import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.data.model.ThemeAccentPreset
 import com.televault.aakif.data.model.ThemeMode
+import com.televault.aakif.data.model.WhatsAppBackupSchedule
 import com.televault.aakif.util.Formatters
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -87,7 +88,14 @@ data class AppSettings(
     val vaultRecoveryConfigured: Boolean = false,
     val vaultRecoveryType: String = "PASSWORD", // PASSWORD or PHRASE_12
     val sealedMasterRecoverySecret: String = "",
-    val pinnedMasterIndexMessageId: Long = 0L
+    val pinnedMasterIndexMessageId: Long = 0L,
+    val whatsappSchedule: WhatsAppBackupSchedule = WhatsAppBackupSchedule.MANUAL_ONLY,
+    val whatsappIncludeVideos: Boolean = false,
+    val whatsappWifiOnly: Boolean = true,
+    val whatsappLastBackupMillis: Long = 0L,
+    val whatsappLastBackupBytes: Long = 0L,
+    val whatsappLastBackupId: String = "",
+    val appDataTargetsJson: String = "[]"
 ) {
     val hasEncryptionPasswordConfigured: Boolean
         get() = backupPasswordVerifierHex.isNotBlank()
@@ -156,6 +164,13 @@ class SettingsRepository(private val context: Context) {
         val VAULT_RECOVERY_TYPE = stringPreferencesKey("vault_recovery_type")
         val SEALED_MASTER_RECOVERY = stringPreferencesKey("sealed_master_recovery_secret")
         val PINNED_MASTER_INDEX_MSG_ID = longPreferencesKey("pinned_master_index_msg_id")
+        val WA_SCHEDULE = stringPreferencesKey("wa_schedule")
+        val WA_INCLUDE_VIDEOS = booleanPreferencesKey("wa_include_videos")
+        val WA_WIFI_ONLY = booleanPreferencesKey("wa_wifi_only")
+        val WA_LAST_BACKUP_MS = longPreferencesKey("wa_last_backup_ms")
+        val WA_LAST_BACKUP_BYTES = longPreferencesKey("wa_last_backup_bytes")
+        val WA_LAST_BACKUP_ID = stringPreferencesKey("wa_last_backup_id")
+        val APP_DATA_TARGETS_JSON = stringPreferencesKey("app_data_targets_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -175,6 +190,9 @@ class SettingsRepository(private val context: Context) {
         val cacheLimit = runCatching {
             CacheLimitPreset.valueOf(prefs[Keys.CACHE_LIMIT_PRESET] ?: CacheLimitPreset.MB_500.name)
         }.getOrDefault(CacheLimitPreset.MB_500)
+        val waSchedule = runCatching {
+            WhatsAppBackupSchedule.valueOf(prefs[Keys.WA_SCHEDULE] ?: WhatsAppBackupSchedule.MANUAL_ONLY.name)
+        }.getOrDefault(WhatsAppBackupSchedule.MANUAL_ONLY)
 
         val sealedToken = prefs[Keys.TG_SEALED_SESSION_TOKEN] ?: prefs[Keys.TG_SESSION_TOKEN_LEGACY] ?: ""
         val unsealedSessionToken = KeystorePassphraseVault.unsealSessionToken(sealedToken)
@@ -239,7 +257,14 @@ class SettingsRepository(private val context: Context) {
             vaultRecoveryConfigured = prefs[Keys.VAULT_RECOVERY_CONFIGURED] ?: false,
             vaultRecoveryType = prefs[Keys.VAULT_RECOVERY_TYPE] ?: "PASSWORD",
             sealedMasterRecoverySecret = prefs[Keys.SEALED_MASTER_RECOVERY] ?: "",
-            pinnedMasterIndexMessageId = prefs[Keys.PINNED_MASTER_INDEX_MSG_ID] ?: 0L
+            pinnedMasterIndexMessageId = prefs[Keys.PINNED_MASTER_INDEX_MSG_ID] ?: 0L,
+            whatsappSchedule = waSchedule,
+            whatsappIncludeVideos = prefs[Keys.WA_INCLUDE_VIDEOS] ?: false,
+            whatsappWifiOnly = prefs[Keys.WA_WIFI_ONLY] ?: true,
+            whatsappLastBackupMillis = prefs[Keys.WA_LAST_BACKUP_MS] ?: 0L,
+            whatsappLastBackupBytes = prefs[Keys.WA_LAST_BACKUP_BYTES] ?: 0L,
+            whatsappLastBackupId = prefs[Keys.WA_LAST_BACKUP_ID] ?: "",
+            appDataTargetsJson = prefs[Keys.APP_DATA_TARGETS_JSON] ?: "[]"
         )
     }
 
@@ -412,6 +437,30 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setPinnedMasterIndexMessageId(messageId: Long) {
         context.dataStore.edit { it[Keys.PINNED_MASTER_INDEX_MSG_ID] = messageId }
+    }
+
+    suspend fun setWhatsAppSchedule(schedule: WhatsAppBackupSchedule) {
+        context.dataStore.edit { it[Keys.WA_SCHEDULE] = schedule.name }
+    }
+
+    suspend fun setWhatsAppIncludeVideos(includeVideos: Boolean) {
+        context.dataStore.edit { it[Keys.WA_INCLUDE_VIDEOS] = includeVideos }
+    }
+
+    suspend fun setWhatsAppWifiOnly(wifiOnly: Boolean) {
+        context.dataStore.edit { it[Keys.WA_WIFI_ONLY] = wifiOnly }
+    }
+
+    suspend fun recordWhatsAppBackup(timestampMillis: Long, sizeBytes: Long, backupId: String) {
+        context.dataStore.edit {
+            it[Keys.WA_LAST_BACKUP_MS] = timestampMillis
+            it[Keys.WA_LAST_BACKUP_BYTES] = sizeBytes
+            it[Keys.WA_LAST_BACKUP_ID] = backupId
+        }
+    }
+
+    suspend fun setAppDataTargetsJson(jsonText: String) {
+        context.dataStore.edit { it[Keys.APP_DATA_TARGETS_JSON] = jsonText }
     }
 
     suspend fun saveBackupPasswordVerifier(password: CharArray, sealedSchedulePass: String = "") {
