@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
+import com.televault.aakif.BuildConfig
 import com.televault.aakif.R
 import com.televault.aakif.data.local.AppDatabase
 import kotlinx.coroutines.runBlocking
@@ -20,7 +21,7 @@ import java.io.FileNotFoundException
 class TeleVaultDocumentsProvider : DocumentsProvider() {
 
     companion object {
-        const val AUTHORITY = "com.televault.aakif.documents"
+        const val AUTHORITY = "${BuildConfig.APPLICATION_ID}.documents"
         private const val ROOT_ID = "televault_root"
         private const val DOC_ROOT = "root"
 

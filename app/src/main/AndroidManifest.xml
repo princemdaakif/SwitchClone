@@ -99,7 +99,7 @@
         <!-- SAF DocumentsProvider exposing offline-pinned cloud files to Android picker -->
         <provider
             android:name=".system.TeleVaultDocumentsProvider"
-            android:authorities="com.televault.aakif.documents"
+            android:authorities="${applicationId}.documents"
             android:exported="true"
             android:grantUriPermissions="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">
@@ -144,7 +144,7 @@
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.televault.aakif.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
