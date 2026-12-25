@@ -304,12 +304,77 @@ private fun StepOneTelegramLogin(
                 color = MaterialTheme.colorScheme.errorContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = authState.errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(14.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = authState.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!isBusy) {
+                        TextButton(
+                            onClick = {
+                                when (authState.stage) {
+                                    TelegramMtprotoAuthStage.PHONE_ENTRY -> onSendCode(phone)
+                                    TelegramMtprotoAuthStage.OTP_ENTRY -> onVerifyOtp(otp)
+                                    TelegramMtprotoAuthStage.PASSWORD_2FA_ENTRY -> onVerify2fa(pw2fa)
+                                    else -> Unit
+                                }
+                            },
+                            modifier = Modifier.testTag("onboarding_auth_retry_button")
+                        ) {
+                            Text("Retry", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+
+        if (isBusy) {
+            val activeMessage = authState.progressMessage.ifBlank {
+                when (authState.stage) {
+                    TelegramMtprotoAuthStage.SENDING_CODE -> "Connecting to Telegram..."
+                    TelegramMtprotoAuthStage.VERIFYING_OTP -> "Signing in & syncing vault..."
+                    TelegramMtprotoAuthStage.VERIFYING_2FA -> "Signing in & syncing vault..."
+                    else -> "Connecting..."
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = activeMessage,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                    )
+                }
             }
             Spacer(Modifier.height(14.dp))
         }
@@ -339,8 +404,17 @@ private fun StepOneTelegramLogin(
                         .height(52.dp)
                         .testTag("onboarding_send_code_button")
                 ) {
-                    if (isBusy) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                    else Text("Continue", fontWeight = FontWeight.Bold)
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Please wait...", fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text("Continue", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
             TelegramMtprotoAuthStage.OTP_ENTRY,
@@ -369,10 +443,19 @@ private fun StepOneTelegramLogin(
                         .fillMaxWidth()
                         .height(52.dp)
                 ) {
-                    if (isBusy) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                    else Text("Verify Code", fontWeight = FontWeight.Bold)
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Verifying...", fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text("Verify Code", fontWeight = FontWeight.Bold)
+                    }
                 }
-                TextButton(onClick = onResetAuth) { Text("Use a different number") }
+                TextButton(onClick = onResetAuth, enabled = !isBusy) { Text("Use a different number") }
             }
             TelegramMtprotoAuthStage.PASSWORD_2FA_ENTRY,
             TelegramMtprotoAuthStage.VERIFYING_2FA -> {
@@ -401,8 +484,17 @@ private fun StepOneTelegramLogin(
                         .fillMaxWidth()
                         .height(52.dp)
                 ) {
-                    if (isBusy) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                    else Text("Unlock Account", fontWeight = FontWeight.Bold)
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Unlocking...", fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text("Unlock Account", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
             TelegramMtprotoAuthStage.AUTHENTICATED -> {
@@ -413,6 +505,7 @@ private fun StepOneTelegramLogin(
         Spacer(Modifier.height(12.dp))
         TextButton(
             onClick = onSkipToNext,
+            enabled = !isBusy,
             modifier = Modifier.testTag("onboarding_skip_telegram_button")
         ) {
             Text("Skip for now")

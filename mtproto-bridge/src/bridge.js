@@ -51,6 +51,17 @@ import { StringSession } from "teleproto/sessions";
     return raw;
   }
 
+  function emitAuthProgress(msg) {
+    try {
+      if (
+        globalThis.TeleVaultNativeBridge &&
+        typeof globalThis.TeleVaultNativeBridge.onAuthProgress === "function"
+      ) {
+        globalThis.TeleVaultNativeBridge.onAuthProgress(String(msg || ""));
+      }
+    } catch (_) {}
+  }
+
   function uint8ToBase64(u8) {
     let binary = "";
     const step = 0x8000;
@@ -86,9 +97,11 @@ import { StringSession } from "teleproto/sessions";
         activeApiHash,
         {
           transport: new WebSocketTransport(),
-          connectionRetries: 5,
+          connectionRetries: 2,
+          retryDelay: 800,
+          timeout: 10,
           autoReconnect: true,
-          floodSleepThreshold: 15,
+          floodSleepThreshold: 10,
           deviceModel: "TeleVault Android",
           systemVersion: "Android 14",
           appVersion: "1.0.0"
@@ -137,8 +150,29 @@ import { StringSession } from "teleproto/sessions";
       const apiId = Number(params.apiId) > 0 ? Number(params.apiId) : DEFAULT_API_ID;
       const apiHash = (params.apiHash && String(params.apiHash).trim()) ? String(params.apiHash).trim() : DEFAULT_API_HASH;
 
+      emitAuthProgress("Connecting to Telegram...");
       const client = await ensureClient("", apiId, apiHash);
-      const res = await client.sendCode({ apiId, apiHash }, phone);
+      emitAuthProgress("Sending verification code...");
+
+      let res;
+      try {
+        res = await client.sendCode({ apiId, apiHash }, phone);
+      } catch (err) {
+        const raw = String((err && (err.errorMessage || err.message)) || err || "");
+        const migrateMatch = raw.match(/(?:PHONE_MIGRATE|NETWORK_MIGRATE)_(\d+)/);
+        if (migrateMatch) {
+          emitAuthProgress("Switching to your regional server...");
+          const targetDc = Number(migrateMatch[1]);
+          if (targetDc > 0 && typeof client._switchDC === "function") {
+            await client._switchDC(targetDc);
+          }
+          emitAuthProgress("Sending verification code...");
+          res = await client.sendCode({ apiId, apiHash }, phone);
+        } else {
+          throw err;
+        }
+      }
+
       const attemptId = "att_" + Date.now() + "_" + Math.random().toString(36).slice(2);
 
       pendingAuthAttempts.set(attemptId, {
@@ -149,6 +183,7 @@ import { StringSession } from "teleproto/sessions";
         apiHash
       });
 
+      emitAuthProgress("");
       return {
         authAttemptId: attemptId,
         phoneMasked: maskPhone(phone),
@@ -161,6 +196,7 @@ import { StringSession } from "teleproto/sessions";
       if (!pending) {
         throw new Error("Login session expired. Please request a new OTP code.");
       }
+      emitAuthProgress("Signing in & syncing vault...");
       const client = await ensureClient(activeSessionStr, pending.apiId, pending.apiHash);
       let codeStr = String(params.otpCode || "").trim();
       try {
@@ -180,7 +216,9 @@ import { StringSession } from "teleproto/sessions";
         activeSessionStr = sessionString;
         pendingAuthAttempts.delete(params.authAttemptId);
 
-        await ensureLibraryWelcomeInSavedMessages(client);
+        // Fire-and-forget welcome index message so login feels instant
+        ensureLibraryWelcomeInSavedMessages(client).catch(() => {});
+        emitAuthProgress("");
 
         return {
           status: "AUTHENTICATED",
@@ -198,12 +236,14 @@ import { StringSession } from "teleproto/sessions";
             const pwdInfo = await client.invoke(new Api.account.GetPassword());
             hint = (pwdInfo && pwdInfo.hint) || "";
           } catch (_) {}
+          emitAuthProgress("");
           return {
             status: "AWAITING_2FA_PASSWORD",
             phoneMasked: pending.phoneMasked,
             passwordHint: hint
           };
         }
+        emitAuthProgress("");
         throw new Error(formatFriendlyError(err));
       }
     },
@@ -213,6 +253,7 @@ import { StringSession } from "teleproto/sessions";
       if (!pending) {
         throw new Error("Login session expired. Please restart login.");
       }
+      emitAuthProgress("Signing in & syncing vault...");
       const client = await ensureClient(activeSessionStr, pending.apiId, pending.apiHash);
       let pwdStr = String(params.password2fa || "");
       try {
@@ -231,7 +272,8 @@ import { StringSession } from "teleproto/sessions";
         activeSessionStr = sessionString;
         pendingAuthAttempts.delete(params.authAttemptId);
 
-        await ensureLibraryWelcomeInSavedMessages(client);
+        ensureLibraryWelcomeInSavedMessages(client).catch(() => {});
+        emitAuthProgress("");
 
         return {
           status: "AUTHENTICATED",
@@ -241,6 +283,7 @@ import { StringSession } from "teleproto/sessions";
           chatLabel: "Saved Messages (" + displayUser + ")"
         };
       } catch (err) {
+        emitAuthProgress("");
         throw new Error(formatFriendlyError(err));
       } finally {
         pwdStr = "";

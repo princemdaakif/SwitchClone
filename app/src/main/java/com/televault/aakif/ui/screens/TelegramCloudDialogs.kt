@@ -29,6 +29,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -128,22 +129,48 @@ fun TelegramConnectDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Sign in directly with your Telegram phone number. All AES-256-GCM encrypted backup parts are uploaded directly to your personal Saved Messages. No API ID, API Hash, or external server is required.",
+                    text = "Sign in directly with your Telegram phone number. Your encrypted backups are stored privately in your personal Saved Messages.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                val isDialogBusy = authState.stage == TelegramMtprotoAuthStage.SENDING_CODE ||
+                    authState.stage == TelegramMtprotoAuthStage.VERIFYING_OTP ||
+                    authState.stage == TelegramMtprotoAuthStage.VERIFYING_2FA
 
                 if (!authState.errorMessage.isNullOrBlank()) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text(
-                            text = authState.errorMessage,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(10.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = authState.errorMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!isDialogBusy && authState.stage == TelegramMtprotoAuthStage.PHONE_ENTRY) {
+                                TextButton(
+                                    onClick = {
+                                        onSendCode(
+                                            com.televault.aakif.backup.DirectTelegramMtprotoManager.DIRECT_MODE_MARKER,
+                                            phoneNumber,
+                                            "",
+                                            ""
+                                        )
+                                    }
+                                ) {
+                                    Text("Retry", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -157,6 +184,7 @@ fun TelegramConnectDialog(
                             placeholder = { Text("+919876543210") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             singleLine = true,
+                            enabled = authState.stage != TelegramMtprotoAuthStage.SENDING_CODE,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -164,13 +192,16 @@ fun TelegramConnectDialog(
                         )
 
                         if (authState.stage == TelegramMtprotoAuthStage.SENDING_CODE) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "Connecting to Telegram & requesting OTP code...",
-                                    style = MaterialTheme.typography.labelMedium
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        authState.progressMessage.ifBlank { "Connecting to Telegram..." },
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
                         }
                     }
@@ -222,8 +253,18 @@ fun TelegramConnectDialog(
                                 Text("Change Phone Number")
                             }
                             if (authState.stage == TelegramMtprotoAuthStage.VERIFYING_OTP) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        authState.progressMessage.ifBlank { "Signing in & syncing vault..." },
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             }
+                        }
+                        if (authState.stage == TelegramMtprotoAuthStage.VERIFYING_OTP) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
                     }
 
@@ -264,10 +305,16 @@ fun TelegramConnectDialog(
                         )
 
                         if (authState.stage == TelegramMtprotoAuthStage.VERIFYING_2FA) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Verifying 2FA password...", style = MaterialTheme.typography.labelMedium)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        authState.progressMessage.ifBlank { "Signing in & syncing vault..." },
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
                         }
                     }

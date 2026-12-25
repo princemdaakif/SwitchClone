@@ -132,16 +132,16 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                // Clean Status Card (Zero jargon)
-                item(key = "home_status_card") {
+                // Clean Google-Style Status Card (Zero jargon)
+                item(key = "home_status_card", contentType = "status_card") {
                     Surface(
-                        shape = RoundedCornerShape(26.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.padding(20.dp)
+                            modifier = Modifier.padding(18.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -153,14 +153,14 @@ fun HomeScreen(
                                         .size(48.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (telegramLinked) MintSuccess.copy(alpha = 0.16f)
-                                            else MaterialTheme.colorScheme.surface
+                                            if (telegramLinked && lastBackupTimestampMillis > 0L) MintSuccess.copy(alpha = 0.16f)
+                                            else MaterialTheme.colorScheme.primaryContainer
                                         )
                                 ) {
                                     Icon(
                                         imageVector = if (telegramLinked) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
                                         contentDescription = null,
-                                        tint = if (telegramLinked) MintSuccess else MaterialTheme.colorScheme.primary,
+                                        tint = if (telegramLinked && lastBackupTimestampMillis > 0L) MintSuccess else MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(26.dp)
                                     )
                                 }
@@ -169,22 +169,25 @@ fun HomeScreen(
                                     Text(
                                         text = when {
                                             !telegramLinked -> "Connect Telegram"
-                                            lastBackupTimestampMillis > 0L -> "Backup Up to Date"
-                                            else -> "Ready to Back Up"
+                                            cloudProgress.isRunning -> cloudProgress.operationLabel.ifBlank { "Uploading..." }
+                                            lastBackupTimestampMillis > 0L -> "All backed up"
+                                            else -> "Ready to back up"
                                         },
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = buildString {
-                                            if (!telegramLinked) {
-                                                append("Sign in for unlimited cloud storage")
-                                            } else {
+                                        text = when {
+                                            !telegramLinked -> "Unlimited cloud storage, private to you"
+                                            cloudProgress.isRunning -> "${(cloudProgress.progressFraction * 100f).toInt()}% • Encrypted & Private"
+                                            lastBackupTimestampMillis > 0L -> buildString {
                                                 append(lastBackupText)
+                                                append(" • Encrypted & Private")
                                                 if (photoBackupSchedule != PhotoBackupSchedule.OFF) {
-                                                    append(" • Daily Auto-Backup active")
+                                                    append(" • Auto")
                                                 }
                                             }
+                                            else -> "Encrypted & Private • Unlimited storage"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -194,53 +197,51 @@ fun HomeScreen(
                                 }
                             }
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
-                                    Text(
-                                        text = if (telegramLinked) Formatters.formatBytes(cloudStorageUsedBytes) else "Unlimited",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "Unlimited via Telegram",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Button(
-                                    onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("home_backup_now_button")
+                            if (cloudProgress.isRunning) {
+                                CloudLiveProgressBanner(
+                                    state = cloudProgress,
+                                    onTogglePause = onTogglePauseCloud,
+                                    onCancel = onCancelCloud
+                                )
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        imageVector = if (telegramLinked) Icons.Rounded.CloudUpload else Icons.Rounded.CloudDone,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = if (telegramLinked) "Back Up Now" else "Sign In",
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Column {
+                                        Text(
+                                            text = if (telegramLinked) Formatters.formatBytes(cloudStorageUsedBytes) else "Unlimited",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (telegramLinked) "Stored privately" else "Via Telegram",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Button(
+                                        onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("home_backup_now_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (telegramLinked) Icons.Rounded.CloudUpload else Icons.Rounded.CloudDone,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (telegramLinked) "Back Up Now" else "Sign In",
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-
-                if (cloudProgress.isRunning) {
-                    item(key = "home_progress") {
-                        CloudLiveProgressBanner(
-                            state = cloudProgress,
-                            onTogglePause = onTogglePauseCloud,
-                            onCancel = onCancelCloud
-                        )
                     }
                 }
 

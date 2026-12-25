@@ -20,6 +20,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -59,12 +60,16 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -278,6 +283,26 @@ private fun TeleVaultAppRoot(
     val appUpdateInfo by viewModel.appUpdateInfo.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    val activity = context as? Activity
+                    if (activity?.isChangingConfigurations != true) {
+                        viewModel.onAppBackgrounded()
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    viewModel.onAppForegrounded()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Shared root-level dialog & UI states
     var showTelegramConnectDialog by remember { mutableStateOf(false) }
@@ -328,7 +353,11 @@ private fun TeleVaultAppRoot(
     val setupCompleted by viewModel.setupCompletedState.collectAsStateWithLifecycle()
 
     if (setupCompleted == null) {
-        Box(modifier = Modifier.fillMaxSize())
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        )
         return
     }
 
@@ -827,10 +856,22 @@ private fun TeleVaultAppRoot(
             NavHost(
                 navController = navController,
                 startDestination = startDest,
-                enterTransition = { fadeIn(tween(if (settings.animationsEnabled) 180 else 0)) },
-                exitTransition = { fadeOut(tween(if (settings.animationsEnabled) 150 else 0)) },
-                popEnterTransition = { fadeIn(tween(if (settings.animationsEnabled) 180 else 0)) },
-                popExitTransition = { fadeOut(tween(if (settings.animationsEnabled) 150 else 0)) }
+                enterTransition = {
+                    val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                    if (settings.animationsEnabled) fadeIn(tween(160, easing = m3Easing)) else androidx.compose.animation.EnterTransition.None
+                },
+                exitTransition = {
+                    val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                    if (settings.animationsEnabled) fadeOut(tween(120, easing = m3Easing)) else androidx.compose.animation.ExitTransition.None
+                },
+                popEnterTransition = {
+                    val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                    if (settings.animationsEnabled) fadeIn(tween(160, easing = m3Easing)) else androidx.compose.animation.EnterTransition.None
+                },
+                popExitTransition = {
+                    val m3Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                    if (settings.animationsEnabled) fadeOut(tween(120, easing = m3Easing)) else androidx.compose.animation.ExitTransition.None
+                }
             ) {
                 composable<RoutePermissions> {
                     PermissionsOnboardingScreen(

@@ -264,6 +264,7 @@ data class TelegramMtprotoAuthUiState(
     val codeDeliveryType: String = "",
     val passwordHint: String = "",
     val serverHasApiCredentials: Boolean = true,
+    val progressMessage: String = "",
     val errorMessage: String? = null
 )
 

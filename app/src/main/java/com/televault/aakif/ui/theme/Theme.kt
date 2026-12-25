@@ -1,6 +1,7 @@
 package com.televault.aakif.ui.theme
 
 import android.app.Activity
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -181,9 +183,11 @@ fun TeleVaultTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
+        val bgArgb = colorScheme.background.toArgb()
         SideEffect {
             val activity = view.context as? Activity
             if (activity != null) {
+                activity.window.setBackgroundDrawable(ColorDrawable(bgArgb))
                 val controller = WindowInsetsControllerCompat(activity.window, view)
                 controller.isAppearanceLightStatusBars = !useDark
                 controller.isAppearanceLightNavigationBars = !useDark

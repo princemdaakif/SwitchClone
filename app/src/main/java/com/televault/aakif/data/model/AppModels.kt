@@ -36,8 +36,8 @@ enum class DriveViewMode {
 }
 
 enum class FileManagerSource(val label: String) {
-    CLOUD("Cloud Drive"),
-    DEVICE("Device Storage")
+    CLOUD("Cloud"),
+    DEVICE("Phone")
 }
 
 enum class FileCategoryFilter(val label: String) {

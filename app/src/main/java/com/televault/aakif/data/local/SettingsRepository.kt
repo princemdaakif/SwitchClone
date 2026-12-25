@@ -32,9 +32,9 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 @Immutable
 data class AppSettings(
     val setupCompleted: Boolean = false,
-    val themeMode: ThemeMode = ThemeMode.LIGHT,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accentPreset: ThemeAccentPreset = ThemeAccentPreset.AZURE,
-    val customAccentArgb: Long = 0xFF0B84FE,
+    val customAccentArgb: Long = 0xFF1A73E8,
     val dynamicColorEnabled: Boolean = false,
     val fontScale: Float = 1.0f,
     val compactUi: Boolean = false,
@@ -151,8 +151,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
-        val themeMode = runCatching { ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.LIGHT.name) }
-            .getOrDefault(ThemeMode.LIGHT)
+        val themeMode = runCatching { ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name) }
+            .getOrDefault(ThemeMode.SYSTEM)
         val accentPreset = runCatching { ThemeAccentPreset.valueOf(prefs[Keys.ACCENT_PRESET] ?: ThemeAccentPreset.AZURE.name) }
             .getOrDefault(ThemeAccentPreset.AZURE)
         val language = runCatching { AppLanguage.valueOf(prefs[Keys.APP_LANGUAGE] ?: AppLanguage.SYSTEM.name) }
@@ -177,7 +177,7 @@ class SettingsRepository(private val context: Context) {
             setupCompleted = prefs[Keys.SETUP_COMPLETED] ?: false,
             themeMode = themeMode,
             accentPreset = accentPreset,
-            customAccentArgb = prefs[Keys.CUSTOM_ACCENT_ARGB] ?: 0xFF0B84FE,
+            customAccentArgb = prefs[Keys.CUSTOM_ACCENT_ARGB] ?: 0xFF1A73E8,
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
             fontScale = (prefs[Keys.FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.25f),
             compactUi = prefs[Keys.COMPACT_UI] ?: false,

@@ -70,6 +70,7 @@ import com.televault.aakif.ui.screens.PhotoViewerItem
 import com.televault.aakif.util.AppUpdateInfo
 import com.televault.aakif.util.UpdateChecker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -220,6 +221,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var sessionDecryptPassword: String = ""
 
+    @Volatile
+    private var lastBackgroundedAtMillis: Long = 0L
+
+    companion object {
+        private const val APP_LOCK_GRACE_PERIOD_MS = 120_000L
+    }
+
     private val _selectedCloudCategories = MutableStateFlow(
         setOf(
             CloudBackupCategory.SYSTEM_SETTINGS,
@@ -304,14 +312,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         DirectTelegramMtprotoManager.attachContext(context)
-        refreshPermissions()
-        refreshEngineStatus()
-        refreshStorageMetrics()
-        viewModelScope.launch {
+        DirectTelegramMtprotoManager.onAuthProgressListener = { msg ->
+            val current = _telegramAuthUiState.value
+            val busy = current.stage == TelegramMtprotoAuthStage.SENDING_CODE ||
+                current.stage == TelegramMtprotoAuthStage.VERIFYING_OTP ||
+                current.stage == TelegramMtprotoAuthStage.VERIFYING_2FA
+            if (busy) {
+                _telegramAuthUiState.value = current.copy(progressMessage = msg)
+            }
+        }
+        // Fast path: read cached settings & unseal saved vault key without blocking first frame
+        viewModelScope.launch(Dispatchers.IO) {
             val s = settingsRepo.settingsFlow.first()
             if (!s.appLockEnabled || !s.hasPinConfigured) {
                 _appUnlocked.value = true
             }
+            val sealedSecret = s.sealedSchedulePassphrase.ifBlank { s.sealedMasterRecoverySecret }
+            if (sealedSecret.isNotBlank() && sessionDecryptPassword.isBlank()) {
+                val restoredChars = KeystorePassphraseVault.unsealForSchedule(sealedSecret)
+                if (restoredChars != null && restoredChars.isNotEmpty()) {
+                    val restored = String(restoredChars)
+                    restoredChars.fill('\u0000')
+                    if (restored.isNotBlank()) {
+                        sessionDecryptPassword = restored
+                    }
+                }
+            }
+            // Defer non-critical checks/scans until after first frame paints for instant cold start
+            delay(180L)
+            refreshPermissions()
+            refreshEngineStatus()
+            refreshStorageMetrics()
             refreshGalleryAndVaultIndex(remoteList = emptyList())
             purgeExpiredTrash()
             refreshCleanerScan()
@@ -349,6 +380,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun unlockViaBiometric() { _appUnlocked.value = true }
+
+    fun onAppBackgrounded() {
+        lastBackgroundedAtMillis = System.currentTimeMillis()
+    }
+
+    fun onAppForegrounded() {
+        val s = settings.value
+        if (!s.appLockEnabled || !s.hasPinConfigured) {
+            _appUnlocked.value = true
+            lastBackgroundedAtMillis = 0L
+            return
+        }
+        val bgAt = lastBackgroundedAtMillis
+        if (bgAt > 0L && (System.currentTimeMillis() - bgAt) > APP_LOCK_GRACE_PERIOD_MS) {
+            _appUnlocked.value = false
+        }
+        lastBackgroundedAtMillis = 0L
+    }
 
     fun setAppLockEnabled(enabled: Boolean) {
         viewModelScope.launch {
@@ -726,7 +775,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _telegramAuthUiState.value = TelegramMtprotoAuthUiState(
                 stage = TelegramMtprotoAuthStage.SENDING_CODE,
-                backendUrl = effectiveUrl
+                backendUrl = effectiveUrl,
+                progressMessage = "Connecting to Telegram..."
             )
             val res = telegramClient.sendPhoneLoginCode(
                 backendBaseUrl = effectiveUrl,
@@ -763,6 +813,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _telegramAuthUiState.value = current.copy(
                 stage = TelegramMtprotoAuthStage.VERIFYING_OTP,
+                progressMessage = "Signing in & syncing vault...",
                 errorMessage = null
             )
             val res = telegramClient.verifyPhoneLoginOtp(current.backendUrl, current.authAttemptId, otpChars)
@@ -796,6 +847,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _telegramAuthUiState.value = current.copy(
                 stage = TelegramMtprotoAuthStage.VERIFYING_2FA,
+                progressMessage = "Signing in & syncing vault...",
                 errorMessage = null
             )
             val res = telegramClient.verifyTwoFactorPassword(current.backendUrl, current.authAttemptId, pwdChars)
@@ -1111,6 +1163,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // -------------------------------------------------------------------------
     fun rememberSessionDecryptPassword(password: String) {
         sessionDecryptPassword = password
+        if (password.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val sealed = KeystorePassphraseVault.sealForSchedule(password)
+                if (sealed.isNotBlank()) {
+                    settingsRepo.setSealedSchedulePassphrase(sealed)
+                }
+            }
+        }
     }
 
     fun getSessionDecryptPassword(): String = sessionDecryptPassword
@@ -1306,7 +1366,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pinCloudFileOffline(entry: CloudVaultEntryEntity, password: String) {
-        sessionDecryptPassword = password
+        rememberSessionDecryptPassword(password)
         val s = settings.value
         val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
         if (chunks.isEmpty()) {
@@ -1368,6 +1428,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveVaultRecoveryKey(secret: String, recoveryType: String) {
+        sessionDecryptPassword = secret
         viewModelScope.launch {
             settingsRepo.saveVaultRecoverySecret(secret, recoveryType)
             MasterIndexRecoveryEngine.exportEncryptedIndex(context, db, secret)
@@ -1541,7 +1602,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openCloudVaultEntryWithPassword(entry: CloudVaultEntryEntity, password: String) {
-        sessionDecryptPassword = password
+        rememberSessionDecryptPassword(password)
         val s = settings.value
         val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
         if (chunks.isEmpty()) {
@@ -1660,7 +1721,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadCloudVaultEntryToDownloads(entry: CloudVaultEntryEntity, password: String) {
-        sessionDecryptPassword = password
+        rememberSessionDecryptPassword(password)
         val s = settings.value
         val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
         if (chunks.isEmpty()) {

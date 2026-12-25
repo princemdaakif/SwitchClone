@@ -84,6 +84,11 @@ fun DeviceBackupSimpleScreen(
     onTogglePauseCloud: () -> Unit,
     onCancelCloud: () -> Unit
 ) {
+    val mediaCats = listOf(
+        CloudBackupCategory.PHOTOS,
+        CloudBackupCategory.VIDEOS
+    )
+    val appCats = listOf(CloudBackupCategory.APPS_LIST, CloudBackupCategory.APPS_APK)
     val systemCats = listOf(
         CloudBackupCategory.SYSTEM_SETTINGS,
         CloudBackupCategory.DISPLAY_SETTINGS,
@@ -92,17 +97,17 @@ fun DeviceBackupSimpleScreen(
         CloudBackupCategory.WALLPAPER,
         CloudBackupCategory.LANGUAGE_REGION
     )
-    val appCats = listOf(CloudBackupCategory.APPS_LIST, CloudBackupCategory.APPS_APK)
-    val contactCats = listOf(CloudBackupCategory.CONTACTS)
-    val smsCats = listOf(CloudBackupCategory.SMS)
-    val callLogCats = listOf(CloudBackupCategory.CALL_LOGS)
+    val commCats = listOf(
+        CloudBackupCategory.CONTACTS,
+        CloudBackupCategory.SMS,
+        CloudBackupCategory.CALL_LOGS
+    )
 
-    val systemEnabled = systemCats.any { it in selectedCategories }
+    val mediaEnabled = mediaCats.any { it in selectedCategories }
     val appsEnabled = appCats.any { it in selectedCategories }
-    val contactsEnabled = contactCats.any { it in selectedCategories }
-    val smsEnabled = smsCats.any { it in selectedCategories }
-    val callLogsEnabled = callLogCats.any { it in selectedCategories }
-    val shizukuActive = shizukuStatus.activeMode != BackupAccessMode.STANDARD_NON_ROOT
+    val systemEnabled = systemCats.any { it in selectedCategories }
+    val commEnabled = commCats.any { it in selectedCategories }
+    val fullRestoreReady = shizukuStatus.activeMode != BackupAccessMode.STANDARD_NON_ROOT
 
     Box(
         contentAlignment = Alignment.TopCenter,
@@ -157,16 +162,16 @@ fun DeviceBackupSimpleScreen(
                     }
                 }
 
-                // Status Hero Card (Google One Style)
+                // Single Clean Device Card (Google One Style)
                 item(key = "backup_hero") {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(20.dp)
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.padding(18.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
@@ -174,10 +179,13 @@ fun DeviceBackupSimpleScreen(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                        .background(
+                                            if (lastBackupTimestampMillis > 0L) MintSuccess.copy(alpha = 0.16f)
+                                            else MaterialTheme.colorScheme.primaryContainer
+                                        )
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.CloudDone,
+                                        imageVector = Icons.Rounded.PhoneAndroid,
                                         contentDescription = null,
                                         tint = if (lastBackupTimestampMillis > 0L) MintSuccess else MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(26.dp)
@@ -186,15 +194,15 @@ fun DeviceBackupSimpleScreen(
                                 Spacer(Modifier.width(14.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (lastBackupTimestampMillis > 0L) "Backup is up to date" else "Back up $selectedDeviceModel",
+                                        text = selectedDeviceModel,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
                                         text = if (lastBackupTimestampMillis > 0L) {
-                                            "Last backup: ${Formatters.formatTimestamp(lastBackupTimestampMillis)}"
+                                            "All backed up • ${Formatters.formatTimestamp(lastBackupTimestampMillis)}"
                                         } else {
-                                            "Save your phone settings, apps, and messages safely."
+                                            "Encrypted & Private"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -202,13 +210,13 @@ fun DeviceBackupSimpleScreen(
                                 }
                             }
 
-                            if (shizukuActive) {
+                            if (fullRestoreReady) {
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
                                     color = MintSuccess.copy(alpha = 0.14f)
                                 ) {
                                     Text(
-                                        text = "Full restore ready (Shizuku active)",
+                                        text = "Full restore ready",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MintSuccess,
@@ -260,10 +268,10 @@ fun DeviceBackupSimpleScreen(
                     }
                 }
 
-                // Simple Device Backup Toggles Card
+                // 4 Clean Google One Switches
                 item(key = "backup_toggles_card") {
                     Text(
-                        text = "Backup details",
+                        text = "What to back up",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -278,43 +286,35 @@ fun DeviceBackupSimpleScreen(
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             BackupToggleItem(
-                                icon = Icons.Rounded.Settings,
-                                title = "System Settings",
-                                subtitle = "Display, sound, accessibility & wallpaper",
-                                checked = systemEnabled,
-                                onCheckedChange = { onToggleGroup(systemCats, it) }
+                                icon = Icons.Rounded.CloudDone,
+                                title = "Photos & Videos",
+                                subtitle = "Camera roll & videos in original quality",
+                                checked = mediaEnabled,
+                                onCheckedChange = { onToggleGroup(mediaCats, it) }
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                             BackupToggleItem(
                                 icon = Icons.Rounded.Apps,
-                                title = "Apps & Split APKs",
-                                subtitle = "Installed apps ready for quick reinstall",
+                                title = "Apps",
+                                subtitle = "Installed apps ready to reinstall",
                                 checked = appsEnabled,
                                 onCheckedChange = { onToggleGroup(appCats, it) }
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                             BackupToggleItem(
+                                icon = Icons.Rounded.Settings,
+                                title = "System Settings",
+                                subtitle = "Display, sound & wallpaper preferences",
+                                checked = systemEnabled,
+                                onCheckedChange = { onToggleGroup(systemCats, it) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            BackupToggleItem(
                                 icon = Icons.Rounded.Contacts,
-                                title = "Contacts",
-                                subtitle = "Phone numbers, names & email addresses",
-                                checked = contactsEnabled,
-                                onCheckedChange = { onToggleGroup(contactCats, it) }
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            BackupToggleItem(
-                                icon = Icons.Rounded.Sms,
-                                title = "SMS",
-                                subtitle = "Text message conversations",
-                                checked = smsEnabled,
-                                onCheckedChange = { onToggleGroup(smsCats, it) }
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            BackupToggleItem(
-                                icon = Icons.Rounded.Call,
-                                title = "Call Logs",
-                                subtitle = "Recent incoming, outgoing & missed calls",
-                                checked = callLogsEnabled,
-                                onCheckedChange = { onToggleGroup(callLogCats, it) }
+                                title = "Contacts & Logs",
+                                subtitle = "Contacts, messages & call history",
+                                checked = commEnabled,
+                                onCheckedChange = { onToggleGroup(commCats, it) }
                             )
                         }
                     }

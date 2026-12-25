@@ -77,6 +77,7 @@ import com.televault.aakif.data.local.AppSettings
 import com.televault.aakif.data.model.MediaSyncState
 import com.televault.aakif.data.model.PhotoAlbumFilter
 import com.televault.aakif.data.model.PhotoBackupSchedule
+import com.televault.aakif.ui.components.PhotosGridShimmerSkeleton
 import com.televault.aakif.util.Formatters
 import java.io.File
 import java.text.SimpleDateFormat
@@ -172,12 +173,12 @@ fun PhotosGalleryScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
     ) {
-        // Header Bar
+        // Minimal Google Photos Header Bar (zero bulky toolbars)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp)
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -187,7 +188,7 @@ fun PhotosGalleryScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "$backedUpCount backed up • ${mediaItems.size} indexed",
+                    text = "$backedUpCount backed up" + if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF) " • Auto on" else "",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -208,7 +209,7 @@ fun PhotosGalleryScreen(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.AutoMode,
-                    contentDescription = "Daily auto-backup settings",
+                    contentDescription = "Auto-backup settings",
                     tint = if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF) {
                         MaterialTheme.colorScheme.primary
                     } else MaterialTheme.colorScheme.onSurfaceVariant
@@ -235,59 +236,6 @@ fun PhotosGalleryScreen(
                 )
             }
         }
-
-        // Daily Auto-Backup Status Banner
-        Surface(
-            color = if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF && settings.telegramLinked) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-            } else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .clickable { showAutoBackupSheet = true }
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            ) {
-                Icon(
-                    imageVector = if (settings.photoBackupSchedule != PhotoBackupSchedule.OFF) Icons.Rounded.CloudDone else Icons.Rounded.CloudUpload,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (settings.photoBackupSchedule == PhotoBackupSchedule.OFF) {
-                            "Daily Auto-Backup is off"
-                        } else {
-                            "Auto-Backup: ${settings.photoBackupSchedule.label}" + if (settings.photoBackupWifiOnly) " • Wi-Fi" else ""
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (settings.lastPhotoSyncMillis > 0L) {
-                            "Last sync: ${Formatters.formatTimestamp(settings.lastPhotoSyncMillis)}"
-                        } else "Tap to configure automated photo backup rules",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    text = "Rules",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
 
         // Albums Filter Bar
         Row(
@@ -329,31 +277,35 @@ fun PhotosGalleryScreen(
                 }
         ) {
             if (filtered.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PhotoLibrary,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Text(
-                            text = if (isSyncing) "Indexing your timeline..." else "No photos or videos here",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Grant media access or connect Telegram Saved Messages to view local and cloud memories together.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(onClick = onRefreshGallery) {
-                            Text("Scan Timeline")
+                if (isSyncing) {
+                    PhotosGridShimmerSkeleton(columns = columnCount)
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Text(
+                                text = "No photos or videos here",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Grant media access or connect Telegram Saved Messages to view local and cloud memories together.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(onClick = onRefreshGallery) {
+                                Text("Scan Timeline")
+                            }
                         }
                     }
                 }
@@ -361,9 +313,9 @@ fun PhotosGalleryScreen(
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Fixed(columnCount),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(
@@ -372,6 +324,12 @@ fun PhotosGalleryScreen(
                             when (slot) {
                                 is TimelineSlot.Header -> "hdr_${slot.label}"
                                 is TimelineSlot.MediaTile -> slot.entity.mediaKey
+                            }
+                        },
+                        contentType = { slot ->
+                            when (slot) {
+                                is TimelineSlot.Header -> "hdr"
+                                is TimelineSlot.MediaTile -> "tile"
                             }
                         },
                         span = { slot ->
@@ -553,7 +511,7 @@ fun PhotosGalleryScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Automatically encrypt and upload new photos & videos to Telegram Saved Messages with SHA-256 deduplication.",
+                    text = "Automatically save new photos & videos privately in the background without creating duplicates.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -636,7 +594,7 @@ fun PhotosGalleryScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Only removes local copies of photos & videos verified as BACKED UP in your Telegram Saved Messages vault. Cloud-Only copies remain streamable anytime.",
+                    text = "Removes phone copies of photos and videos already safely backed up. You can still view them anytime from the cloud.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

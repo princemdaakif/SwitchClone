@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
@@ -109,6 +110,7 @@ import com.televault.aakif.data.local.CloudVaultEntryEntity
 import com.televault.aakif.data.model.FileCategoryFilter
 import com.televault.aakif.data.model.FileManagerSource
 import com.televault.aakif.data.model.FileSortField
+import com.televault.aakif.ui.components.FilesListShimmerSkeleton
 import com.televault.aakif.util.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -174,6 +176,7 @@ fun FilesManagerScreen(
     var renameTarget by remember { mutableStateOf<CloudVaultEntryEntity?>(null) }
     var renameText by remember { mutableStateOf("") }
     var moveTarget by remember { mutableStateOf<CloudVaultEntryEntity?>(null) }
+    var actionsTarget by remember { mutableStateOf<CloudVaultEntryEntity?>(null) }
     var propertiesTarget by remember { mutableStateOf<CloudVaultEntryEntity?>(null) }
 
     val pickFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -443,8 +446,8 @@ fun FilesManagerScreen(
                 onValueChange = { searchQuery = it },
                 placeholder = {
                     Text(
-                        if (activeSource == FileManagerSource.CLOUD) "Search encrypted cloud vault..."
-                        else "Search device files..."
+                        if (activeSource == FileManagerSource.CLOUD) "Search cloud files..."
+                        else "Search phone files..."
                     )
                 },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
@@ -502,9 +505,9 @@ fun FilesManagerScreen(
                             modifier = Modifier.padding(28.dp)
                         ) {
                             Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(52.dp), tint = MaterialTheme.colorScheme.primary)
-                            Text("Connect Telegram Saved Messages", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Connect Telegram", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                "Your encrypted vault entries appear here as unified single files — never cluttered with raw .part files.",
+                                "Your backed-up files appear here neatly organized and ready to open anytime.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -512,12 +515,16 @@ fun FilesManagerScreen(
                         }
                     }
                 } else if (childVirtualFolders.isEmpty() && filteredCloudEntries.isEmpty()) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (isLoadingCloud) "Syncing Cloud Vault..." else "No files in this folder yet",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (isLoadingCloud) {
+                        FilesListShimmerSkeleton(modifier = Modifier.weight(1f))
+                    } else {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "No files in this folder yet",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 } else if (isGridView) {
                     LazyVerticalGrid(
@@ -527,11 +534,10 @@ fun FilesManagerScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        items(childVirtualFolders, key = { "fld_${it.folderPath}" }) { folder ->
+                        items(childVirtualFolders, key = { "fld_${it.folderPath}" }, contentType = { "folder_grid" }) { folder ->
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                tonalElevation = 1.dp,
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
@@ -543,7 +549,7 @@ fun FilesManagerScreen(
                                 }
                             }
                         }
-                        items(filteredCloudEntries, key = { it.backupId }) { entry ->
+                        items(filteredCloudEntries, key = { it.backupId }, contentType = { "file_grid" }) { entry ->
                             val isSelected = entry.backupId in selectedCloudIds
                             CloudEntryGridCard(
                                 entry = entry,
@@ -555,7 +561,8 @@ fun FilesManagerScreen(
                                 },
                                 onLongClick = {
                                     selectedCloudIds = selectedCloudIds + entry.backupId
-                                }
+                                },
+                                onMoreClick = { actionsTarget = entry }
                             )
                         }
                     }
@@ -565,10 +572,10 @@ fun FilesManagerScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        items(childVirtualFolders, key = { "fld_${it.folderPath}" }) { folder ->
+                        items(childVirtualFolders, key = { "fld_${it.folderPath}" }, contentType = { "folder_row" }) { folder ->
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
@@ -585,7 +592,7 @@ fun FilesManagerScreen(
                                 }
                             }
                         }
-                        items(filteredCloudEntries, key = { it.backupId }) { entry ->
+                        items(filteredCloudEntries, key = { it.backupId }, contentType = { "file_row" }) { entry ->
                             val isSelected = entry.backupId in selectedCloudIds
                             CloudEntryListRow(
                                 entry = entry,
@@ -596,8 +603,7 @@ fun FilesManagerScreen(
                                     } else onOpenCloudEntry(entry)
                                 },
                                 onLongClick = { selectedCloudIds = selectedCloudIds + entry.backupId },
-                                onToggleFavorite = { onToggleCloudFavorite(entry) },
-                                onInfoClick = { propertiesTarget = entry }
+                                onMoreClick = { actionsTarget = entry }
                             )
                         }
                     }
@@ -708,15 +714,15 @@ fun FilesManagerScreen(
                     .padding(bottom = 28.dp)
             ) {
                 Text("Add to TeleVault", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                SheetActionRow(Icons.Rounded.UploadFile, "Upload File to Cloud", "Encrypts & splits large files automatically") {
+                SheetActionRow(Icons.Rounded.UploadFile, "Upload Files", "Save any file safely to your cloud") {
                     showFabSheet = false
                     pickFileLauncher.launch(arrayOf("*/*"))
                 }
-                SheetActionRow(Icons.Rounded.Folder, "Add Folder (SAF)", "Include an entire folder for cloud backups") {
+                SheetActionRow(Icons.Rounded.Folder, "Upload Folder", "Include an entire folder in your cloud") {
                     showFabSheet = false
                     pickFolderLauncher.launch(null)
                 }
-                SheetActionRow(Icons.Rounded.CreateNewFolder, "New Virtual Cloud Folder", "Organize files inside Saved Messages virtually") {
+                SheetActionRow(Icons.Rounded.CreateNewFolder, "New Folder", "Organize your cloud files") {
                     showFabSheet = false
                     newFolderName = ""
                     showCreateFolderDialog = true
@@ -725,11 +731,74 @@ fun FilesManagerScreen(
         }
     }
 
-    // New Virtual Folder Dialog
+    // Unified 3-Dot File Actions Sheet
+    val aTarget = actionsTarget
+    if (aTarget != null) {
+        ModalBottomSheet(onDismissRequest = { actionsTarget = null }) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                Text(
+                    text = aTarget.originalFileName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                SheetActionRow(Icons.Rounded.Download, "Download", "Save a copy to your phone") {
+                    actionsTarget = null
+                    onDownloadCloudEntry(aTarget)
+                }
+                SheetActionRow(
+                    Icons.Rounded.OfflinePin,
+                    if (aTarget.isAvailableOffline) "Remove Offline Copy" else "Make Available Offline",
+                    if (aTarget.isAvailableOffline) "Pinned on this phone" else "Access without internet"
+                ) {
+                    actionsTarget = null
+                    onPinOffline(aTarget)
+                }
+                SheetActionRow(
+                    if (aTarget.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    if (aTarget.isFavorite) "Remove from Favorites" else "Add to Favorites",
+                    "Quickly find important files"
+                ) {
+                    actionsTarget = null
+                    onToggleCloudFavorite(aTarget)
+                }
+                SheetActionRow(Icons.Rounded.Lock, "Move to Locked Folder", "Hide behind your app lock") {
+                    actionsTarget = null
+                    onMoveToLocked(aTarget)
+                }
+                SheetActionRow(Icons.AutoMirrored.Rounded.DriveFileMove, "Move", "Move to another folder") {
+                    actionsTarget = null
+                    moveTarget = aTarget
+                }
+                SheetActionRow(Icons.Rounded.DriveFileRenameOutline, "Rename", "Change the display name") {
+                    actionsTarget = null
+                    renameTarget = aTarget
+                    renameText = aTarget.originalFileName
+                }
+                SheetActionRow(Icons.Rounded.Info, "Details", "Size, date & security info") {
+                    actionsTarget = null
+                    propertiesTarget = aTarget
+                }
+                SheetActionRow(Icons.Rounded.Delete, "Move to Trash", "Kept in Trash for 30 days") {
+                    actionsTarget = null
+                    onMoveToTrash(listOf(aTarget))
+                }
+            }
+        }
+    }
+
+    // New Folder Dialog
     if (showCreateFolderDialog) {
         AlertDialog(
             onDismissRequest = { showCreateFolderDialog = false },
-            title = { Text("New Virtual Cloud Folder") },
+            title = { Text("New Folder") },
             text = {
                 OutlinedTextField(
                     value = newFolderName,
@@ -990,8 +1059,7 @@ private fun CloudEntryListRow(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onInfoClick: () -> Unit
+    onMoreClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1004,7 +1072,7 @@ private fun CloudEntryListRow(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
+            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -1034,15 +1102,17 @@ private fun CloudEntryListRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onToggleFavorite) {
+            if (entry.isAvailableOffline) {
                 Icon(
-                    imageVector = if (entry.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = "Favorite",
-                    tint = if (entry.isFavorite) Color(0xFFFF4D6D) else MaterialTheme.colorScheme.onSurfaceVariant
+                    imageVector = Icons.Rounded.OfflinePin,
+                    contentDescription = "Available offline",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
                 )
+                Spacer(Modifier.width(2.dp))
             }
-            IconButton(onClick = onInfoClick) {
-                Icon(Icons.Rounded.Info, contentDescription = "Properties", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            IconButton(onClick = onMoreClick) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "More actions", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -1054,7 +1124,8 @@ private fun CloudEntryGridCard(
     entry: CloudVaultEntryEntity,
     selected: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onMoreClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1081,6 +1152,14 @@ private fun CloudEntryGridCard(
                     )
                 }
                 Spacer(Modifier.weight(1f))
+                IconButton(onClick = onMoreClick) {
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = "More actions",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
             Text(entry.originalFileName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(Formatters.formatBytes(entry.totalPlainSizeBytes), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

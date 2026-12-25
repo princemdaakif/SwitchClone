@@ -2,45 +2,45 @@ package com.televault.aakif.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Iconic SHAREit Palette (Vibrant Blue, Sky Cyan & Crisp White)
-val BrandBlue = Color(0xFF0B84FE)
-val BrandIndigo = Color(0xFF1A56DB)
-val BrandSky = Color(0xFF00B4D8)
+// Google Material 3 Palette (Google Blue, Calm Surfaces, High Contrast)
+val BrandBlue = Color(0xFF1A73E8)
+val BrandIndigo = Color(0xFF1558B0)
+val BrandSky = Color(0xFF38BDF8)
 
-// SHAREit Action Gradients
-val CloneCardStart = Color(0xFF0B84FE)
-val CloneCardEnd = Color(0xFF1D4ED8)
+// Action Gradients
+val CloneCardStart = Color(0xFF1A73E8)
+val CloneCardEnd = Color(0xFF1558B0)
 val TransferCardStart = Color(0xFF00B4D8)
 val TransferCardEnd = Color(0xFF0284C7)
 
 // Category Accent Colors
-val MintSuccess = Color(0xFF10B981)
-val MintBgLight = Color(0xFFD1FAE5)
-val MintBgDark = Color(0xFF064E3B)
+val MintSuccess = Color(0xFF1E8E3E)
+val MintBgLight = Color(0xFFE6F4EA)
+val MintBgDark = Color(0xFF113821)
 
-val AmberBadge = Color(0xFFF59E0B)
-val AmberBgLight = Color(0xFFFEF3C7)
-val AmberBgDark = Color(0xFF451A03)
+val AmberBadge = Color(0xFFF9AB00)
+val AmberBgLight = Color(0xFFFEF7E0)
+val AmberBgDark = Color(0xFF422A00)
 
-val VioletAccent = Color(0xFF6366F1)
-val CoralOrange = Color(0xFFF97316)
-val CrimsonError = Color(0xFFEF4444)
+val VioletAccent = Color(0xFF7B61FF)
+val CoralOrange = Color(0xFFFA7B17)
+val CrimsonError = Color(0xFFD93025)
 
-// Light Theme Surfaces (Bright SHAREit White & Ice Canvas)
-val LightBg = Color(0xFFF4F7FC)
+// Light Theme Surfaces (Google Drive / Photos Crisp Canvas)
+val LightBg = Color(0xFFF8FAFC)
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceAlt = Color(0xFFEAF1FB)
-val LightInk = Color(0xFF111827)
-val LightInkMuted = Color(0xFF6B7280)
-val LightHairline = Color(0xFFE5EAF3)
+val LightSurfaceAlt = Color(0xFFE8F0FE)
+val LightInk = Color(0xFF1F1F1F)
+val LightInkMuted = Color(0xFF5F6368)
+val LightHairline = Color(0xFFDADCE0)
 
-// Dark Theme Surfaces
-val DarkBg = Color(0xFF10141D)
-val DarkSurface = Color(0xFF1A202C)
-val DarkSurfaceAlt = Color(0xFF242C3D)
-val DarkInk = Color(0xFFF8FAFC)
-val DarkInkMuted = Color(0xFF94A3B8)
-val DarkHairline = Color(0xFF2D3748)
+// Dark Theme Surfaces (Authentic Google Material 3 Dark)
+val DarkBg = Color(0xFF121316)
+val DarkSurface = Color(0xFF1E2025)
+val DarkSurfaceAlt = Color(0xFF282A30)
+val DarkInk = Color(0xFFE3E3E3)
+val DarkInkMuted = Color(0xFF9AA0A6)
+val DarkHairline = Color(0xFF3C4043)
 
 // Compatibility aliases
 val ElectricBlue = BrandBlue

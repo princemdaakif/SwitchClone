@@ -2,6 +2,7 @@
 <resources>
 
     <style name="Theme.TeleVault" parent="android:Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">#F8FAFC</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>

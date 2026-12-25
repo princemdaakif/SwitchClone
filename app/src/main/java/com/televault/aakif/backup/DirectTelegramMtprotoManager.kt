@@ -115,6 +115,9 @@ object DirectTelegramMtprotoManager {
     @Volatile
     private var webView: WebView? = null
 
+    @Volatile
+    var onAuthProgressListener: ((String) -> Unit)? = null
+
     private var bridgeReadyDeferred = CompletableDeferred<Unit>()
     private val pendingRpcCalls = ConcurrentHashMap<String, CompletableDeferred<String>>()
     private val pendingUploadFiles = ConcurrentHashMap<String, File>()
@@ -165,7 +168,10 @@ object DirectTelegramMtprotoManager {
             withContext(Dispatchers.Main) {
                 val existing = webView
                 if (existing == null) {
-                    val wv = WebView(ctx)
+                    val wv = WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                    }
                     wv.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -263,7 +269,7 @@ object DirectTelegramMtprotoManager {
                 }
             }
         }
-        withTimeout(45_000L) {
+        withTimeout(15_000L) {
             bridgeReadyDeferred.await()
         }
     }
@@ -323,6 +329,11 @@ object DirectTelegramMtprotoManager {
         }
 
         @JavascriptInterface
+        fun onAuthProgress(message: String) {
+            onAuthProgressListener?.invoke(message)
+        }
+
+        @JavascriptInterface
         fun onDownloadChunk(downloadId: String, base64Chunk: String) {
             val sink = activeDownloadSinks[downloadId] ?: return
             if (base64Chunk.isNotEmpty()) {
@@ -357,7 +368,11 @@ object DirectTelegramMtprotoManager {
             }
             append("}")
         }
-        val raw = invokeJsRpc("sendCode", reqJson, timeoutMs = 60_000L)
+        val raw = try {
+            invokeJsRpc("sendCode", reqJson, timeoutMs = 15_000L)
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw IllegalStateException("Connection to Telegram timed out. Please check your internet and tap Retry.")
+        }
         val obj = json.parseToJsonElement(raw).jsonObject
         TelegramMtprotoSendCodeResponse(
             ok = true,
@@ -383,7 +398,11 @@ object DirectTelegramMtprotoManager {
                     append(json.encodeToString(otpStr))
                     append("}")
                 }
-                val raw = invokeJsRpc("verifyOtp", reqJson, timeoutMs = 60_000L)
+                val raw = try {
+                    invokeJsRpc("verifyOtp", reqJson, timeoutMs = 15_000L)
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    throw IllegalStateException("Verification timed out. Please tap Retry.")
+                }
                 val obj = json.parseToJsonElement(raw).jsonObject
                 val status = obj["status"]?.jsonPrimitive?.content.orEmpty()
                 val requires2fa = status == "AWAITING_2FA_PASSWORD"
@@ -424,7 +443,11 @@ object DirectTelegramMtprotoManager {
                     append(json.encodeToString(pwdStr))
                     append("}")
                 }
-                val raw = invokeJsRpc("verify2fa", reqJson, timeoutMs = 60_000L)
+                val raw = try {
+                    invokeJsRpc("verify2fa", reqJson, timeoutMs = 15_000L)
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    throw IllegalStateException("Sign-in timed out. Please tap Retry.")
+                }
                 val obj = json.parseToJsonElement(raw).jsonObject
                 val sessionToken = obj["sessionString"]?.jsonPrimitive?.content.orEmpty()
                 val userSummary = obj["userSummary"]?.jsonPrimitive?.content.orEmpty()
@@ -859,7 +882,9 @@ object DirectTelegramMtprotoManager {
 <html>
 <head>
 <meta charset="utf-8" />
+<meta name="color-scheme" content="light dark" />
 <title>TeleVault Direct MTProto Bridge</title>
+<style>html,body{margin:0;padding:0;background:transparent;}</style>
 </head>
 <body>
 <script src="https://web.telegram.org/__televault_assets__/televault_teleproto.bundle.js"

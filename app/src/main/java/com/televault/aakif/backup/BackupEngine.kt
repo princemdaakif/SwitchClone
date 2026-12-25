@@ -27,26 +27,41 @@ enum class BackupAccessMode(val label: String, val badge: String) {
     STANDARD_NON_ROOT("Standard Mode (APK + Media + Shared Data)", "STANDARD")
 }
 
+enum class ShizukuState {
+    NOT_INSTALLED,
+    INSTALLED_NOT_RUNNING,
+    NEEDS_PERMISSION,
+    READY
+}
+
 data class ShizukuEngineStatus(
     val packageInstalled: Boolean = false,
     val binderRunning: Boolean = false,
     val shellPermissionGranted: Boolean = false,
     val rootAvailable: Boolean = false
 ) {
+    val shizukuState: ShizukuState
+        get() = when {
+            !packageInstalled -> ShizukuState.NOT_INSTALLED
+            !binderRunning -> ShizukuState.INSTALLED_NOT_RUNNING
+            !shellPermissionGranted -> ShizukuState.NEEDS_PERMISSION
+            else -> ShizukuState.READY
+        }
+
     val activeMode: BackupAccessMode
         get() = when {
             rootAvailable -> BackupAccessMode.ROOT
-            shellPermissionGranted || binderRunning -> BackupAccessMode.SHIZUKU
+            shellPermissionGranted -> BackupAccessMode.SHIZUKU
             else -> BackupAccessMode.STANDARD_NON_ROOT
         }
 
     val summaryLabel: String
         get() = when {
             rootAvailable -> "Root access active (uid=0)"
-            shellPermissionGranted -> "Shizuku / ADB shell ready"
-            binderRunning -> "Shizuku running (grant permission)"
-            packageInstalled -> "Shizuku installed (start service)"
-            else -> "Standard Non-Root mode"
+            shizukuState == ShizukuState.READY -> "Shizuku: Ready"
+            shizukuState == ShizukuState.NEEDS_PERMISSION -> "Shizuku: Needs Permission"
+            shizukuState == ShizukuState.INSTALLED_NOT_RUNNING -> "Shizuku: Installed (Not Running)"
+            else -> "Shizuku: Not Installed"
         }
 }
 
@@ -137,28 +152,57 @@ object BackupEngine {
 
     suspend fun inspectEngineStatus(context: Context): ShizukuEngineStatus = withContext(Dispatchers.IO) {
         val rootOk = checkRootAvailable()
-        val pkgInstalled = runCatching {
+        val pkgInstalled = try {
             context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        } catch (_: Throwable) {
+            false
+        }
+
+        if (!pkgInstalled) {
+            return@withContext ShizukuEngineStatus(
+                packageInstalled = false,
+                binderRunning = false,
+                shellPermissionGranted = false,
+                rootAvailable = rootOk
+            )
+        }
+
+        var binderUp = false
+        var permGranted = false
+
+        // Prefer real Shizuku API binder check via reflection if bundled on classpath
+        val shizukuApiChecked = runCatching {
+            val clazz = Class.forName("rikka.shizuku.Shizuku")
+            val pingBinder = clazz.getMethod("pingBinder")
+            val alive = (pingBinder.invoke(null) as? Boolean) == true
+            binderUp = alive
+            if (alive) {
+                val checkPerm = clazz.getMethod("checkSelfPermission")
+                val granted = (checkPerm.invoke(null) as? Int) == PackageManager.PERMISSION_GRANTED
+                permGranted = granted
+            }
             true
         }.getOrDefault(false)
 
-        var rishOk = false
-        var binderUp = false
-        if (pkgInstalled) {
-            val (ok, out) = runRishCommand("id", timeoutSec = 3L)
-            if (ok && (out.contains("uid=2000") || out.contains("uid=0"))) {
-                rishOk = true
+        // Fallback to strict rish uid check only when Shizuku API class isn't present or hasn't bound yet
+        if (!shizukuApiChecked || (!permGranted && !binderUp)) {
+            val (ok, out) = runRishCommand("id", timeoutSec = 2L)
+            val trimmed = out.trim()
+            if (ok && (trimmed.contains("uid=2000(") || trimmed.contains("uid=2000 ") ||
+                    trimmed.contains("uid=0(") || trimmed.contains("uid=0 "))
+            ) {
                 binderUp = true
-            } else {
-                // Detect if Shizuku daemon process is visible in /proc or via service list
-                val (sOk, sOut) = runPlainShell("service check moe.shizuku.privileged.api 2>/dev/null || pidof shizuku_server 2>/dev/null", timeoutSec = 2L)
-                binderUp = sOk && (sOut.contains("found", ignoreCase = true) || sOut.trim().any { it.isDigit() })
+                permGranted = true
             }
         }
+
         ShizukuEngineStatus(
-            packageInstalled = pkgInstalled,
-            binderRunning = binderUp || rishOk,
-            shellPermissionGranted = rishOk,
+            packageInstalled = true,
+            binderRunning = binderUp,
+            shellPermissionGranted = permGranted,
             rootAvailable = rootOk
         )
     }
