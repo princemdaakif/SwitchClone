@@ -79,7 +79,11 @@ data class AppSettings(
     val cacheLimitPreset: CacheLimitPreset = CacheLimitPreset.MB_500,
     val parallelDownloadStreams: Int = 3,
     val smooth120HzEnabled: Boolean = true,
-    val silentAppRestoreEnabled: Boolean = true
+    val silentAppRestoreEnabled: Boolean = true,
+    val vaultRecoveryConfigured: Boolean = false,
+    val vaultRecoveryType: String = "PASSWORD", // PASSWORD or PHRASE_12
+    val sealedMasterRecoverySecret: String = "",
+    val pinnedMasterIndexMessageId: Long = 0L
 ) {
     val hasEncryptionPasswordConfigured: Boolean
         get() = backupPasswordVerifierHex.isNotBlank()
@@ -140,6 +144,10 @@ class SettingsRepository(private val context: Context) {
         val PARALLEL_DOWNLOAD_STREAMS = intPreferencesKey("parallel_download_streams")
         val SMOOTH_120HZ = booleanPreferencesKey("smooth_120hz_enabled")
         val SILENT_APP_RESTORE = booleanPreferencesKey("silent_app_restore_enabled")
+        val VAULT_RECOVERY_CONFIGURED = booleanPreferencesKey("vault_recovery_configured")
+        val VAULT_RECOVERY_TYPE = stringPreferencesKey("vault_recovery_type")
+        val SEALED_MASTER_RECOVERY = stringPreferencesKey("sealed_master_recovery_secret")
+        val PINNED_MASTER_INDEX_MSG_ID = longPreferencesKey("pinned_master_index_msg_id")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -215,7 +223,11 @@ class SettingsRepository(private val context: Context) {
             cacheLimitPreset = cacheLimit,
             parallelDownloadStreams = (prefs[Keys.PARALLEL_DOWNLOAD_STREAMS] ?: 3).coerceIn(2, 4),
             smooth120HzEnabled = prefs[Keys.SMOOTH_120HZ] ?: true,
-            silentAppRestoreEnabled = prefs[Keys.SILENT_APP_RESTORE] ?: true
+            silentAppRestoreEnabled = prefs[Keys.SILENT_APP_RESTORE] ?: true,
+            vaultRecoveryConfigured = prefs[Keys.VAULT_RECOVERY_CONFIGURED] ?: false,
+            vaultRecoveryType = prefs[Keys.VAULT_RECOVERY_TYPE] ?: "PASSWORD",
+            sealedMasterRecoverySecret = prefs[Keys.SEALED_MASTER_RECOVERY] ?: "",
+            pinnedMasterIndexMessageId = prefs[Keys.PINNED_MASTER_INDEX_MSG_ID] ?: 0L
         )
     }
 
@@ -357,6 +369,20 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setSilentAppRestoreEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.SILENT_APP_RESTORE] = enabled }
+    }
+
+    suspend fun saveVaultRecoverySecret(secret: String, recoveryType: String) {
+        val sealed = KeystorePassphraseVault.sealForSchedule(secret)
+        context.dataStore.edit {
+            it[Keys.VAULT_RECOVERY_CONFIGURED] = sealed.isNotBlank()
+            it[Keys.VAULT_RECOVERY_TYPE] = recoveryType
+            it[Keys.SEALED_MASTER_RECOVERY] = sealed
+            it[Keys.SEALED_SCHEDULE_PASS] = sealed
+        }
+    }
+
+    suspend fun setPinnedMasterIndexMessageId(messageId: Long) {
+        context.dataStore.edit { it[Keys.PINNED_MASTER_INDEX_MSG_ID] = messageId }
     }
 
     suspend fun saveBackupPasswordVerifier(password: CharArray, sealedSchedulePass: String = "") {

@@ -1,0 +1,15 @@
+{
+  "name": "televault-mtproto-bridge",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "teleproto": "1.237.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

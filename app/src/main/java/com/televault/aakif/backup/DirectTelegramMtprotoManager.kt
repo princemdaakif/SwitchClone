@@ -84,10 +84,11 @@ private class ActiveDownloadSink(
  *
  * Connects directly from the user's Android device to Telegram's official MTProto servers
  * (`wss://kws2.web.telegram.org/apiws`, `wss://kws1.web.telegram.org/apiws`, `wss://kws4.web.telegram.org/apiws`, `wss://kws5.web.telegram.org/apiws`)
- * using an embedded headless WebView running the official GramJS MTProto engine.
+ * using an embedded headless WebView running the locally bundled `teleproto` MTProto WebSocket engine
+ * (zero external CDN imports, zero Node.js polyfills, zero WASM loading issues).
  *
  * - No external backend server URL (`10.0.2.2:8787`) is required.
- * - No user-entered API ID or API Hash is required.
+ * - Uses built-in Telegram Web defaults (optional user API ID / API Hash override supported).
  * - Authenticates directly via Phone Number -> OTP Code -> 2FA Cloud Password (if enabled).
  * - Never logs, caches, or stores OTP codes or 2FA passwords.
  * - Uploads and downloads AES-256-GCM encrypted backup parts directly to/from personal Saved Messages (`me` / `InputPeerSelf`).
@@ -97,6 +98,8 @@ object DirectTelegramMtprotoManager {
 
     const val DIRECT_MODE_MARKER = "DIRECT_ON_DEVICE"
     private const val LOCAL_PART_HOST_PREFIX = "https://web.telegram.org/__televault_local_part__/"
+    private const val LOCAL_ASSET_PREFIX = "https://web.telegram.org/__televault_assets__/"
+    private const val TELEPROTO_BUNDLE_FILE = "televault_teleproto.bundle.js"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -178,6 +181,41 @@ object DirectTelegramMtprotoManager {
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val url = request?.url?.toString().orEmpty()
+                            if (url.startsWith(LOCAL_ASSET_PREFIX)) {
+                                val assetName = url.removePrefix(LOCAL_ASSET_PREFIX).substringBefore('?')
+                                if (assetName == TELEPROTO_BUNDLE_FILE) {
+                                    return runCatching {
+                                        WebResourceResponse(
+                                            "application/javascript",
+                                            "UTF-8",
+                                            200,
+                                            "OK",
+                                            mapOf(
+                                                "Access-Control-Allow-Origin" to "*",
+                                                "Cache-Control" to "no-store"
+                                            ),
+                                            ctx.assets.open(TELEPROTO_BUNDLE_FILE)
+                                        )
+                                    }.getOrElse { err ->
+                                        WebResourceResponse(
+                                            "text/plain",
+                                            "UTF-8",
+                                            500,
+                                            "Asset Error",
+                                            mapOf("Access-Control-Allow-Origin" to "*"),
+                                            ("Failed to open bundled asset: ${err.message}").byteInputStream()
+                                        )
+                                    }
+                                }
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "UTF-8",
+                                    404,
+                                    "Not Found",
+                                    mapOf("Access-Control-Allow-Origin" to "*"),
+                                    "Asset not found".byteInputStream()
+                                )
+                            }
                             if (url.startsWith(LOCAL_PART_HOST_PREFIX)) {
                                 val uploadId = url.removePrefix(LOCAL_PART_HOST_PREFIX).substringBefore('?')
                                 val partFile = pendingUploadFiles[uploadId]
@@ -298,7 +336,11 @@ object DirectTelegramMtprotoManager {
     // 1. Direct On-Device MTProto Authentication (Phone -> OTP -> 2FA Password)
     // -------------------------------------------------------------------------
 
-    suspend fun sendPhoneLoginCode(phoneNumber: String): Result<TelegramMtprotoSendCodeResponse> = runCatching {
+    suspend fun sendPhoneLoginCode(
+        phoneNumber: String,
+        apiId: Int = 0,
+        apiHash: String = ""
+    ): Result<TelegramMtprotoSendCodeResponse> = runCatching {
         val cleanPhone = "+" + phoneNumber.filter { it.isDigit() }
         require(cleanPhone.length in 8..17) {
             "Enter a valid phone number with country code (e.g., +919876543210)."
@@ -306,6 +348,13 @@ object DirectTelegramMtprotoManager {
         val reqJson = buildString {
             append("{\"phoneNumber\":")
             append(json.encodeToString(cleanPhone))
+            if (apiId > 0) {
+                append(",\"apiId\":$apiId")
+            }
+            if (apiHash.isNotBlank()) {
+                append(",\"apiHash\":")
+                append(json.encodeToString(apiHash.trim()))
+            }
             append("}")
         }
         val raw = invokeJsRpc("sendCode", reqJson, timeoutMs = 60_000L)
@@ -801,7 +850,8 @@ object DirectTelegramMtprotoManager {
     }
 
     // -------------------------------------------------------------------------
-    // Embedded HTML + Browser-Native Official @mtproto/core MTProto Bridge
+    // Embedded HTML Loader for Locally Bundled `teleproto` MTProto Engine
+    // (Served offline from assets via shouldInterceptRequest — zero CDN URLs)
     // -------------------------------------------------------------------------
 
     private const val DIRECT_MTPROTO_HTML = """
@@ -812,567 +862,8 @@ object DirectTelegramMtprotoManager {
 <title>TeleVault Direct MTProto Bridge</title>
 </head>
 <body>
-<script>
-(function() {
-  // Built-in official Telegram Web MTProto application parameters so users never need to enter API ID or API Hash
-  const BUILTIN_API_ID = 2496;
-  const BUILTIN_API_HASH = "8da85b0d5bfe62527e5b244c209159c3";
-
-  const pendingAuthAttempts = new Map();
-  let activeSessionStr = "";
-  let mtproto = null;
-
-  function maskPhone(phone) {
-    if (!phone || phone.length < 6) return phone;
-    return phone.slice(0, 4) + "****" + phone.slice(-3);
-  }
-
-  function randomLongStr() {
-    const hi = Math.floor(Math.random() * 0x7fffffff);
-    const lo = Math.floor(Math.random() * 0xffffffff);
-    return (BigInt(hi) * 4294967296n + BigInt(lo)).toString();
-  }
-
-  function uint8ToBase64(u8) {
-    let binary = "";
-    const step = 0x8000;
-    for (let i = 0; i < u8.length; i += step) {
-      binary += String.fromCharCode.apply(null, u8.subarray(i, i + step));
-    }
-    return btoa(binary);
-  }
-
-  function exportSessionString() {
-    const dump = {};
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (k) dump[k] = window.localStorage.getItem(k);
-    }
-    return btoa(unescape(encodeURIComponent(JSON.stringify(dump))));
-  }
-
-  function ensureSessionLoaded(sessionString) {
-    if (!sessionString || sessionString === activeSessionStr) return;
-    try {
-      const jsonStr = decodeURIComponent(escape(atob(sessionString)));
-      const dump = JSON.parse(jsonStr);
-      if (dump && typeof dump === "object") {
-        for (const [k, v] of Object.entries(dump)) {
-          if (typeof v === "string") {
-            window.localStorage.setItem(k, v);
-          }
-        }
-        activeSessionStr = sessionString;
-      }
-    } catch (_) {}
-  }
-
-  async function callMtproto(method, params = {}, options = {}) {
-    if (!mtproto) {
-      throw new Error("Telegram MTProto client is not initialized.");
-    }
-    try {
-      return await mtproto.call(method, params, options);
-    } catch (error) {
-      const errorCode = error && error.error_code;
-      const errorMessage = String((error && error.error_message) || (error && error.message) || error || "");
-
-      if (errorMessage.includes("_MIGRATE_")) {
-        const parts = errorMessage.split("_MIGRATE_");
-        const migrateType = parts[0];
-        const nextDc = Number(parts[1]);
-        if (nextDc && !isNaN(nextDc)) {
-          if (migrateType === "PHONE" || migrateType === "NETWORK" || migrateType === "USER") {
-            await mtproto.setDefaultDc(nextDc);
-            return await callMtproto(method, params, options);
-          } else {
-            return await callMtproto(method, params, Object.assign({}, options, { dcId: nextDc }));
-          }
-        }
-      }
-
-      if (errorCode === 420 && errorMessage.startsWith("FLOOD_WAIT_")) {
-        const waitSec = Number(errorMessage.split("FLOOD_WAIT_")[1]) || 2;
-        if (waitSec <= 15) {
-          await new Promise(r => setTimeout(r, waitSec * 1000));
-          return await callMtproto(method, params, options);
-        }
-      }
-
-      throw new Error(errorMessage || "Telegram MTProto request failed");
-    }
-  }
-
-  async function fetchCurrentUserSummary(fallbackPhone) {
-    try {
-      const users = await callMtproto("users.getUsers", {
-        id: [{ _: "inputUserSelf" }]
-      });
-      const me = Array.isArray(users) && users.length > 0 ? users[0] : null;
-      if (me) {
-        return [me.first_name, me.last_name].filter(Boolean).join(" ") || me.username || fallbackPhone;
-      }
-    } catch (_) {}
-    return fallbackPhone;
-  }
-
-  async function ensureLibraryWelcomeInSavedMessages() {
-    try {
-      const hist = await callMtproto("messages.getHistory", {
-        peer: { _: "inputPeerSelf" },
-        offset_id: 0,
-        offset_date: 0,
-        add_offset: 0,
-        limit: 20,
-        max_id: 0,
-        min_id: 0,
-        hash: "0"
-      });
-      const msgs = (hist && hist.messages) || [];
-      for (const m of msgs) {
-        if (m && typeof m.message === "string" && m.message.includes("#TeleVault_Library_Index")) {
-          return;
-        }
-      }
-      const welcome = [
-        "📦 TeleVault Backups — Official Saved Messages Cloud Library",
-        "#TeleVault #TeleVault_Library_Index #TeleVault_Backups",
-        "",
-        "Organized Categories:",
-        "1. 📦 TeleVault Backups (#TeleVault_Backups)",
-        "2. 📱 Full Device Backup (#Full_Device_Backup)",
-        "3. 🖼 Photos (#Photos)",
-        "4. 🎬 Videos (#Videos)",
-        "5. 🎵 Music & Audio (#Music_Audio)",
-        "6. 📁 Documents (#Documents)",
-        "7. 👥 Contacts (#Contacts)",
-        "8. 💬 SMS & Call Logs (#SMS_Call_Logs)",
-        "9. 📲 APK Applications (#APK_Applications)",
-        "10. ⚙️ System Settings (#System_Settings)"
-      ].join("\n");
-      await callMtproto("messages.sendMessage", {
-        peer: { _: "inputPeerSelf" },
-        message: welcome,
-        random_id: randomLongStr()
-      });
-    } catch (_) {}
-  }
-
-  function extractMessageIdFromUpdates(sentRes) {
-    if (!sentRes) return Date.now();
-    if (typeof sentRes.id === "number") return sentRes.id;
-    if (Array.isArray(sentRes.updates)) {
-      for (const u of sentRes.updates) {
-        if (u && typeof u.id === "number") return u.id;
-        if (u && u.message && typeof u.message.id === "number") return u.message.id;
-      }
-    }
-    return Date.now();
-  }
-
-  const handlers = {
-    async sendCode(params) {
-      const phone = params.phoneNumber;
-      const res = await callMtproto("auth.sendCode", {
-        phone_number: phone,
-        settings: {
-          _: "codeSettings"
-        }
-      });
-
-      const attemptId = "att_" + Date.now() + "_" + Math.random().toString(36).slice(2);
-      const typeName = (res && res.type && res.type._) ? String(res.type._) : "auth.sentCodeTypeApp";
-      let deliveryLabel = "Telegram App (chat message from Telegram)";
-      if (typeName.toLowerCase().includes("sms")) deliveryLabel = "SMS Text Message";
-      else if (typeName.toLowerCase().includes("call")) deliveryLabel = "Phone Call";
-
-      pendingAuthAttempts.set(attemptId, {
-        phoneNumber: phone,
-        phoneMasked: maskPhone(phone),
-        phoneCodeHash: res.phone_code_hash
-      });
-
-      return {
-        authAttemptId: attemptId,
-        phoneMasked: maskPhone(phone),
-        codeDeliveryType: deliveryLabel
-      };
-    },
-
-    async verifyOtp(params) {
-      const pending = pendingAuthAttempts.get(params.authAttemptId);
-      if (!pending) {
-        throw new Error("Login session expired. Please request a new OTP code.");
-      }
-      let codeStr = String(params.otpCode || "").trim();
-      try {
-        const signInRes = await callMtproto("auth.signIn", {
-          phone_number: pending.phoneNumber,
-          phone_code_hash: pending.phoneCodeHash,
-          phone_code: codeStr
-        });
-        codeStr = "";
-        if (signInRes && signInRes._ === "auth.authorizationSignUpRequired") {
-          throw new Error("This phone number does not have an active Telegram account.");
-        }
-
-        const displayUser = await fetchCurrentUserSummary(pending.phoneMasked);
-        const sessionString = exportSessionString();
-        activeSessionStr = sessionString;
-        pendingAuthAttempts.delete(params.authAttemptId);
-
-        await ensureLibraryWelcomeInSavedMessages();
-
-        return {
-          status: "AUTHENTICATED",
-          sessionString: sessionString,
-          phoneMasked: pending.phoneMasked,
-          userSummary: displayUser,
-          chatLabel: "Saved Messages (" + displayUser + ")"
-        };
-      } catch (err) {
-        codeStr = "";
-        const errMsg = String((err && err.message) || err || "");
-        if (errMsg.includes("SESSION_PASSWORD_NEEDED")) {
-          const pwdInfo = await callMtproto("account.getPassword", {});
-          pending.pwdInfo = pwdInfo;
-          return {
-            status: "AWAITING_2FA_PASSWORD",
-            phoneMasked: pending.phoneMasked,
-            passwordHint: (pwdInfo && pwdInfo.hint) || ""
-          };
-        }
-        throw new Error(errMsg);
-      }
-    },
-
-    async verify2fa(params) {
-      const pending = pendingAuthAttempts.get(params.authAttemptId);
-      if (!pending) {
-        throw new Error("Login session expired. Please restart login.");
-      }
-      let pwdStr = String(params.password2fa || "");
-      try {
-        const pwdInfo = pending.pwdInfo || (await callMtproto("account.getPassword", {}));
-        const { srp_id, current_algo, srp_B } = pwdInfo;
-        const { g, p, salt1, salt2 } = current_algo;
-        const { A, M1 } = await mtproto.crypto.getSRPParams({
-          g: g,
-          p: p,
-          salt1: salt1,
-          salt2: salt2,
-          gB: srp_B,
-          password: pwdStr
-        });
-        pwdStr = "";
-
-        await callMtproto("auth.checkPassword", {
-          password: {
-            _: "inputCheckPasswordSRP",
-            srp_id: srp_id,
-            A: A,
-            M1: M1
-          }
-        });
-
-        const displayUser = await fetchCurrentUserSummary(pending.phoneMasked);
-        const sessionString = exportSessionString();
-        activeSessionStr = sessionString;
-        pendingAuthAttempts.delete(params.authAttemptId);
-
-        await ensureLibraryWelcomeInSavedMessages();
-
-        return {
-          status: "AUTHENTICATED",
-          sessionString: sessionString,
-          phoneMasked: pending.phoneMasked,
-          userSummary: displayUser,
-          chatLabel: "Saved Messages (" + displayUser + ")"
-        };
-      } finally {
-        pwdStr = "";
-      }
-    },
-
-    async logout(params) {
-      ensureSessionLoaded(params.sessionString);
-      try {
-        await callMtproto("auth.logOut", {});
-      } catch (_) {}
-      window.localStorage.clear();
-      activeSessionStr = "";
-      return { ok: true };
-    },
-
-    async uploadSavedMessagesDocument(params) {
-      ensureSessionLoaded(params.sessionString);
-      const resp = await fetch("https://web.telegram.org/__televault_local_part__/" + params.uploadId);
-      if (!resp.ok) {
-        throw new Error("Unable to read local backup part for upload (" + resp.status + ")");
-      }
-      const arrayBuf = await resp.arrayBuffer();
-      const bytes = new Uint8Array(arrayBuf);
-      const totalBytes = bytes.byteLength;
-
-      // Official Telegram MTProto upload chunk size: 512 KB (524288 bytes)
-      const partSize = 512 * 1024;
-      const totalParts = Math.max(1, Math.ceil(totalBytes / partSize));
-      const isBigFile = totalBytes > 10 * 1024 * 1024;
-      const fileIdStr = randomLongStr();
-
-      for (let partIdx = 0; partIdx < totalParts; partIdx++) {
-        const start = partIdx * partSize;
-        const end = Math.min(start + partSize, totalBytes);
-        const chunk = bytes.subarray(start, end);
-
-        if (isBigFile) {
-          await callMtproto("upload.saveBigFilePart", {
-            file_id: fileIdStr,
-            file_part: partIdx,
-            file_total_parts: totalParts,
-            bytes: chunk
-          });
-        } else {
-          await callMtproto("upload.saveFilePart", {
-            file_id: fileIdStr,
-            file_part: partIdx,
-            bytes: chunk
-          });
-        }
-      }
-
-      const inputFileObj = isBigFile ? {
-        _: "inputFileBig",
-        id: fileIdStr,
-        parts: totalParts,
-        name: params.fileName
-      } : {
-        _: "inputFile",
-        id: fileIdStr,
-        parts: totalParts,
-        name: params.fileName,
-        md5_checksum: ""
-      };
-
-      const sentUpdates = await callMtproto("messages.sendMedia", {
-        peer: { _: "inputPeerSelf" },
-        media: {
-          _: "inputMediaUploadedDocument",
-          force_file: true,
-          file: inputFileObj,
-          mime_type: "application/octet-stream",
-          attributes: [
-            {
-              _: "documentAttributeFilename",
-              file_name: params.fileName
-            }
-          ]
-        },
-        message: params.caption || "",
-        random_id: randomLongStr()
-      });
-
-      const msgId = extractMessageIdFromUpdates(sentUpdates);
-      return {
-        messageId: Number(msgId)
-      };
-    },
-
-    async scanSavedMessagesHistory(params) {
-      ensureSessionLoaded(params.sessionString);
-      const hist = await callMtproto("messages.getHistory", {
-        peer: { _: "inputPeerSelf" },
-        offset_id: 0,
-        offset_date: 0,
-        add_offset: 0,
-        limit: Number(params.limit || 100),
-        max_id: 0,
-        min_id: 0,
-        hash: "0"
-      });
-      const msgs = (hist && hist.messages) || [];
-      const results = [];
-      for (const m of msgs) {
-        if (!m || typeof m.message !== "string" || !m.message.includes("BACKUP_ID:")) continue;
-        let fileName = "";
-        let fileSize = 0;
-        if (m.media && m.media.document) {
-          fileSize = Number(m.media.document.size || 0);
-          const attrs = m.media.document.attributes || [];
-          for (const a of attrs) {
-            if (a && (a.file_name || a.fileName)) {
-              fileName = a.file_name || a.fileName;
-              break;
-            }
-          }
-        }
-        results.push({
-          messageId: Number(m.id),
-          caption: m.message,
-          fileName: fileName,
-          fileSize: fileSize,
-          dateSec: Number(m.date || 0)
-        });
-      }
-      return results;
-    },
-
-    async downloadSavedMessagesDocument(params) {
-      ensureSessionLoaded(params.sessionString);
-      const targetMsgId = Number(params.messageId);
-
-      async function findDocumentMessage() {
-        try {
-          const byId = await callMtproto("messages.getMessages", {
-            id: [{ _: "inputMessageID", id: targetMsgId }]
-          });
-          if (byId && Array.isArray(byId.messages) && byId.messages.length > 0) {
-            const m = byId.messages[0];
-            if (m && m.media && m.media.document) return m.media.document;
-          }
-        } catch (_) {}
-
-        const hist = await callMtproto("messages.getHistory", {
-          peer: { _: "inputPeerSelf" },
-          offset_id: 0,
-          offset_date: 0,
-          add_offset: 0,
-          limit: 100,
-          max_id: 0,
-          min_id: 0,
-          hash: "0"
-        });
-        const msgs = (hist && hist.messages) || [];
-        for (const m of msgs) {
-          if (m && Number(m.id) === targetMsgId && m.media && m.media.document) {
-            return m.media.document;
-          }
-        }
-        return null;
-      }
-
-      let doc = await findDocumentMessage();
-      if (!doc) {
-        throw new Error("Backup part message #" + targetMsgId + " not found in Saved Messages.");
-      }
-
-      const totalSize = Number(doc.size || 0);
-      const chunkLimit = 512 * 1024; // 512 KB (power of 2, divisible by 4096)
-      let curOffset = Number(params.offsetBytes || 0);
-      // Align offset down to 4096 boundary if needed
-      let skipPrefix = curOffset % 4096;
-      let alignedOffset = curOffset - skipPrefix;
-
-      while (alignedOffset < totalSize || totalSize === 0) {
-        let fileRes;
-        try {
-          fileRes = await callMtproto("upload.getFile", {
-            location: {
-              _: "inputDocumentFileLocation",
-              id: doc.id,
-              access_hash: doc.access_hash,
-              file_reference: doc.file_reference,
-              thumb_size: ""
-            },
-            offset: alignedOffset,
-            limit: chunkLimit
-          }, doc.dc_id ? { dcId: Number(doc.dc_id) } : {});
-        } catch (err) {
-          const msg = String((err && err.message) || err || "");
-          if (msg.includes("FILE_REFERENCE")) {
-            doc = await findDocumentMessage();
-            if (!doc) throw err;
-            continue;
-          }
-          throw err;
-        }
-
-        const rawBytes = fileRes && fileRes.bytes ? (fileRes.bytes instanceof Uint8Array ? fileRes.bytes : new Uint8Array(fileRes.bytes)) : new Uint8Array(0);
-        if (rawBytes.length === 0) break;
-
-        const slice = skipPrefix > 0 ? rawBytes.subarray(skipPrefix) : rawBytes;
-        skipPrefix = 0;
-
-        const bridgeStep = 131072; // 128 KB chunks across JavascriptInterface
-        for (let pos = 0; pos < slice.length; pos += bridgeStep) {
-          const sub = slice.subarray(pos, Math.min(pos + bridgeStep, slice.length));
-          TeleVaultNativeBridge.onDownloadChunk(params.downloadId, uint8ToBase64(sub));
-        }
-
-        alignedOffset += rawBytes.length;
-        if (rawBytes.length < chunkLimit) break;
-      }
-
-      return { downloadedBytes: alignedOffset };
-    },
-
-    async deleteSavedMessages(params) {
-      ensureSessionLoaded(params.sessionString);
-      const ids = (params.messageIds || []).map(Number).filter(n => n > 0);
-      if (ids.length > 0) {
-        await callMtproto("messages.deleteMessages", {
-          revoke: true,
-          id: ids
-        });
-      }
-      return { deleted: ids.length };
-    }
-  };
-
-  window.__teleVaultDispatch = async function(reqId, method, b64Payload) {
-    try {
-      const jsonStr = decodeURIComponent(escape(atob(b64Payload)));
-      const params = JSON.parse(jsonStr);
-      const fn = handlers[method];
-      if (!fn) throw new Error("Unknown MTProto bridge method: " + method);
-      const res = await fn(params);
-      TeleVaultNativeBridge.onRpcSuccess(reqId, JSON.stringify(res || {}));
-    } catch (err) {
-      const msg = String((err && (err.error_message || err.errorMessage || err.message)) || err || "Unknown Telegram MTProto error");
-      TeleVaultNativeBridge.onRpcError(reqId, msg);
-    }
-  };
-
-  async function initMtprotoEngine() {
-    if (typeof window.global === "undefined") {
-      window.global = window;
-    }
-    const moduleUrls = [
-      "https://esm.sh/@mtproto/core@6.3.0?bundle",
-      "https://cdn.jsdelivr.net/npm/@mtproto/core@6.3.0/+esm",
-      "https://unpkg.com/@mtproto/core@6.3.0/envs/browser/index.js?module"
-    ];
-    const errors = [];
-    for (const url of moduleUrls) {
-      try {
-        const mod = await import(url);
-        const MTProtoCtor = mod.default || mod.MTProto || mod;
-        if (typeof MTProtoCtor === "function") {
-          mtproto = new MTProtoCtor({
-            api_id: BUILTIN_API_ID,
-            api_hash: BUILTIN_API_HASH
-          });
-          if (typeof mtproto.updateInitConnectionParams === "function") {
-            mtproto.updateInitConnectionParams({
-              device_model: "TeleVault Android",
-              system_version: "Android 14",
-              app_version: "2.0.0"
-            });
-          }
-          TeleVaultNativeBridge.onBridgeReady();
-          return;
-        }
-        errors.push(url + " (no MTProto constructor)");
-      } catch (e) {
-        errors.push(url + " (" + String((e && e.message) || e) + ")");
-      }
-    }
-    TeleVaultNativeBridge.onBridgeInitError("Could not load Telegram MTProto client. Check internet access and try again. Details: " + errors.join(" | "));
-  }
-
-  initMtprotoEngine();
-})();
-</script>
+<script src="https://web.telegram.org/__televault_assets__/televault_teleproto.bundle.js"
+  onerror="try { TeleVaultNativeBridge.onBridgeInitError('Unable to load bundled Telegram MTProto runtime.'); } catch (_) {}"></script>
 </body>
 </html>
 """

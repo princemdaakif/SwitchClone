@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -174,7 +175,10 @@ fun SettingsScreen(
     onCheckForUpdates: () -> Unit = {},
     isCheckingUpdate: Boolean = false,
     appUpdateInfo: AppUpdateInfo? = null,
-    onDismissUpdateInfo: () -> Unit = {}
+    onDismissUpdateInfo: () -> Unit = {},
+    onSaveVaultRecoveryKey: (secret: String, recoveryType: String) -> Unit = { _, _ -> },
+    onExportMasterIndex: (secret: String) -> Unit = {},
+    onRestoreMasterIndex: (secret: String) -> Unit = {}
 ) {
     val backupAccessMode = shizukuStatus.activeMode
     val context = LocalContext.current
@@ -188,6 +192,8 @@ fun SettingsScreen(
     var showCustomAccentDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
+    var showRecoveryKeyDialog by remember { mutableStateOf(false) }
+    var recoveryDraft by remember { mutableStateOf("") }
     var diagnosticsExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { onRefreshStorage() }
@@ -255,6 +261,61 @@ fun SettingsScreen(
                 onResetPreferences()
             },
             onDismiss = { showResetDialog = false }
+        )
+    }
+    if (showRecoveryKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { showRecoveryKeyDialog = false },
+            icon = { Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Vault Recovery Key") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter a Vault Password (6+ chars) or a 12-word phrase to protect and recover your encrypted master folder index.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = recoveryDraft,
+                        onValueChange = { recoveryDraft = it },
+                        label = { Text("Password or 12-word phrase") },
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            enabled = recoveryDraft.trim().length >= 6,
+                            onClick = {
+                                onExportMasterIndex(recoveryDraft.trim())
+                                showRecoveryKeyDialog = false
+                            }
+                        ) { Text("Export Index") }
+                        TextButton(
+                            enabled = recoveryDraft.trim().length >= 6,
+                            onClick = {
+                                onRestoreMasterIndex(recoveryDraft.trim())
+                                showRecoveryKeyDialog = false
+                            }
+                        ) { Text("Recover Index") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = recoveryDraft.trim().length >= 6,
+                    onClick = {
+                        val cleaned = recoveryDraft.trim()
+                        val type = if (cleaned.split(Regex("\\s+")).size >= 12) "PHRASE_12" else "PASSWORD"
+                        onSaveVaultRecoveryKey(cleaned, type)
+                        recoveryDraft = ""
+                        showRecoveryKeyDialog = false
+                    }
+                ) { Text("Save Key") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRecoveryKeyDialog = false }) { Text("Cancel") }
+            }
         )
     }
     if (appUpdateInfo != null) {
@@ -800,6 +861,20 @@ fun SettingsScreen(
                                     subtitle = "Mask backup paths and device identifiers on summaries",
                                     checked = settings.hideSensitivePreviews,
                                     onCheckedChange = onUpdateHideSensitivePreviews
+                                )
+
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.Key,
+                                    title = "Vault Recovery Key",
+                                    subtitle = if (settings.vaultRecoveryConfigured) {
+                                        val modeLabel = if (settings.vaultRecoveryType == "PHRASE_12") "12-word phrase" else "Vault password"
+                                        "$modeLabel active • Manage or recover master index"
+                                    } else {
+                                        "Set a password or 12-word phrase to recover your vault on a new device"
+                                    },
+                                    trailingBadge = if (settings.vaultRecoveryConfigured) "Active" else "Set Up",
+                                    onClick = { showRecoveryKeyDialog = true },
+                                    modifier = Modifier.testTag("settings_vault_recovery_row")
                                 )
 
                                 SettingsActionRow(

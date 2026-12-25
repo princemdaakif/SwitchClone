@@ -18,16 +18,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +69,10 @@ fun DeviceBackupSimpleScreen(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onAvatarClick: () -> Unit,
+    onMenuClick: () -> Unit = {},
+    deviceModels: List<String> = emptyList(),
+    selectedDeviceModel: String = deviceName,
+    onSelectDeviceModel: (String) -> Unit = {},
     shizukuStatus: ShizukuEngineStatus,
     lastBackupTimestampMillis: Long,
     selectedCategories: Set<CloudBackupCategory>,
@@ -114,7 +122,8 @@ fun DeviceBackupSimpleScreen(
                 onSearchQueryChange = onSearchQueryChange,
                 telegramLinked = telegramLinked,
                 accountLabel = accountLabel,
-                onAvatarClick = onAvatarClick
+                onAvatarClick = onAvatarClick,
+                onMenuClick = onMenuClick
             )
 
             LazyColumn(
@@ -122,6 +131,32 @@ fun DeviceBackupSimpleScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                if (deviceModels.isNotEmpty()) {
+                    item(key = "backup_device_chips") {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            deviceModels.forEach { model ->
+                                FilterChip(
+                                    selected = selectedDeviceModel == model,
+                                    onClick = { onSelectDeviceModel(model) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PhoneAndroid,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text(model, maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Status Hero Card (Google One Style)
                 item(key = "backup_hero") {
                     Surface(
@@ -151,7 +186,7 @@ fun DeviceBackupSimpleScreen(
                                 Spacer(Modifier.width(14.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (lastBackupTimestampMillis > 0L) "Backup is up to date" else "Back up $deviceName",
+                                        text = if (lastBackupTimestampMillis > 0L) "Backup is up to date" else "Back up $selectedDeviceModel",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )

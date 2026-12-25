@@ -75,6 +75,7 @@ fun HomeScreen(
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
     onAvatarClick: () -> Unit = {},
+    onMenuClick: () -> Unit = {},
     cloudStorageUsedBytes: Long,
     lastBackupTimestampMillis: Long,
     photoBackupSchedule: PhotoBackupSchedule = PhotoBackupSchedule.OFF,
@@ -122,7 +123,8 @@ fun HomeScreen(
                 onSearchQueryChange = onSearchQueryChange,
                 telegramLinked = telegramLinked,
                 accountLabel = telegramChatLabel,
-                onAvatarClick = onAvatarClick
+                onAvatarClick = onAvatarClick,
+                onMenuClick = onMenuClick
             )
 
             LazyColumn(

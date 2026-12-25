@@ -46,6 +46,7 @@ workRuntimeKtx = "2.10.0"
 kotlinxSerializationJson = "1.8.0"
 media3 = "1.5.1"
 paging = "3.3.6"
+junrar = "7.5.5"
 
 
 [libraries]
@@ -110,6 +111,7 @@ androidx-media3-common = { group = "androidx.media3", name = "media3-common", ve
 androidx-paging-runtime-ktx = { group = "androidx.paging", name = "paging-runtime-ktx", version.ref = "paging" }
 androidx-paging-compose = { group = "androidx.paging", name = "paging-compose", version.ref = "paging" }
 androidx-room-paging = { group = "androidx.room", name = "room-paging", version.ref = "roomRuntime" }
+junrar = { group = "com.github.junrar", name = "junrar", version.ref = "junrar" }
 
 
 [plugins]

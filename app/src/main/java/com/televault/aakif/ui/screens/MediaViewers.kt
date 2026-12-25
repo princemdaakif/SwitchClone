@@ -111,6 +111,11 @@ sealed class ActiveMediaViewer {
         val file: File
     ) : ActiveMediaViewer()
 
+    data class Archive(
+        val title: String,
+        val file: File
+    ) : ActiveMediaViewer()
+
     data class Preparing(
         val title: String,
         val statusText: String,

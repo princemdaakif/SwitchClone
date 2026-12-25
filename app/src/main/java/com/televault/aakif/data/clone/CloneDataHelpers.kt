@@ -330,37 +330,35 @@ object CloneDataHelpers {
     }
 
     suspend fun exportSmsToJson(context: Context, outFile: File): Int = withContext(Dispatchers.IO) {
-        if (!PermissionManager.hasRuntimePermission(context, Manifest.permission.READ_SMS)) {
-            outFile.writeText("[]")
-            return@withContext 0
-        }
+        val status = com.televault.aakif.backup.BackupEngine.inspectEngineStatus(context)
+        val mode = status.activeMode
         val messages = mutableListOf<CloneSmsEntry>()
-        context.contentResolver.query(
-            Telephony.Sms.CONTENT_URI,
-            arrayOf(
-                Telephony.Sms.ADDRESS,
-                Telephony.Sms.BODY,
-                Telephony.Sms.DATE,
-                Telephony.Sms.TYPE
-            ),
-            null,
-            null,
-            "${Telephony.Sms.DATE} DESC"
-        )?.use { cursor ->
-            val addrIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
-            val bodyIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.BODY)
-            val dateIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.DATE)
-            val typeIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.TYPE)
 
-            while (cursor.moveToNext() && messages.size < 2000) {
-                messages += CloneSmsEntry(
-                    address = cursor.getString(addrIdx) ?: "Unknown",
-                    body = cursor.getString(bodyIdx) ?: "",
-                    date = cursor.getLong(dateIdx),
-                    type = cursor.getInt(typeIdx)
-                )
+        if (mode != com.televault.aakif.backup.BackupAccessMode.STANDARD_NON_ROOT) {
+            val (ok, output) = com.televault.aakif.backup.BackupEngine.executePrivilegedCommand(
+                command = "content query --uri content://sms --projection address:body:date:type",
+                accessMode = mode,
+                timeoutSec = 45L
+            )
+            if (ok && output.isNotBlank()) {
+                val rowRegex = Regex("""address=(.*?),\s*body=(.*?),\s*date=(\d+),\s*type=(\d+)""")
+                for (line in output.lineSequence()) {
+                    if (messages.size >= 2000) break
+                    val match = rowRegex.find(line) ?: continue
+                    val addr = match.groupValues[1].trim().ifBlank { "Unknown" }
+                    val body = match.groupValues[2]
+                    val date = match.groupValues[3].toLongOrNull() ?: 0L
+                    val type = match.groupValues[4].toIntOrNull() ?: 1
+                    messages += CloneSmsEntry(
+                        address = addr,
+                        body = body,
+                        date = date,
+                        type = type
+                    )
+                }
             }
         }
+
         outFile.parentFile?.mkdirs()
         outFile.writeText(json.encodeToString(messages))
         messages.size

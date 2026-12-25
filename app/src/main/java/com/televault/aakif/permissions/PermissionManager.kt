@@ -58,7 +58,6 @@ object PermissionManager {
         list += Manifest.permission.WRITE_CONTACTS
         list += Manifest.permission.READ_CALL_LOG
         list += Manifest.permission.WRITE_CALL_LOG
-        list += Manifest.permission.READ_SMS
         return list.distinct()
     }
 
@@ -88,8 +87,7 @@ object PermissionManager {
         return hasRuntimePermission(context, Manifest.permission.READ_CONTACTS) &&
             hasRuntimePermission(context, Manifest.permission.WRITE_CONTACTS) &&
             hasRuntimePermission(context, Manifest.permission.READ_CALL_LOG) &&
-            hasRuntimePermission(context, Manifest.permission.WRITE_CALL_LOG) &&
-            hasRuntimePermission(context, Manifest.permission.READ_SMS)
+            hasRuntimePermission(context, Manifest.permission.WRITE_CALL_LOG)
     }
 
     fun isInstallUnknownAppsGranted(context: Context): Boolean {
@@ -134,8 +132,8 @@ object PermissionManager {
             PermissionItemUi(
                 id = PermissionGroupId.BACKUP_COMM_DATA,
                 category = PermissionCategory.BACKUP_DATA,
-                title = "Contacts, Call Logs & SMS",
-                plainEnglishReason = "Back up and restore contacts (VCF + JSON), call history, and messages.",
+                title = "Contacts & Call Logs",
+                plainEnglishReason = "Back up and restore contacts (VCF + JSON) and call history. SMS backup uses Shizuku/ADB.",
                 isGranted = isBackupCommDataGranted(context),
                 isRequiredForCore = true
             ),

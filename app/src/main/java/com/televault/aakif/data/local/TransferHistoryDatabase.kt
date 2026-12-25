@@ -134,6 +134,12 @@ data class CloudVaultEntryEntity(
     val createdAtMillis: Long = System.currentTimeMillis(),
     val dateModifiedMillis: Long = System.currentTimeMillis(),
     val deviceId: String = "",
+    val deviceModel: String = "",
+    val isTrashed: Boolean = false,
+    val trashedAtMillis: Long = 0L,
+    val isLocked: Boolean = false,
+    val isAvailableOffline: Boolean = false,
+    val offlineLocalPath: String = "",
     val verificationStatus: String = "VERIFIED"
 )
 
@@ -163,7 +169,10 @@ data class GalleryMediaEntity(
     val sha256: String = "",
     val syncState: String = "LOCAL_ONLY", // LOCAL_ONLY, UPLOADING, BACKED_UP, CLOUD_ONLY
     val thumbnailPath: String = "",
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val isLocked: Boolean = false,
+    val isTrashed: Boolean = false,
+    val trashedAtMillis: Long = 0L
 )
 
 @Entity(tableName = "cloud_virtual_folders")
@@ -257,16 +266,37 @@ interface CloudBackupDao {
 
 @Dao
 interface CloudVaultDao {
-    @Query("SELECT * FROM cloud_vault_entries ORDER BY dateModifiedMillis DESC")
+    @Query("SELECT * FROM cloud_vault_entries WHERE isTrashed = 0 AND isLocked = 0 ORDER BY dateModifiedMillis DESC")
     fun observeAll(): Flow<List<CloudVaultEntryEntity>>
 
-    @Query("SELECT * FROM cloud_vault_entries ORDER BY dateModifiedMillis DESC")
+    @Query("SELECT * FROM cloud_vault_entries WHERE isTrashed = 0 AND isLocked = 1 ORDER BY dateModifiedMillis DESC")
+    fun observeLocked(): Flow<List<CloudVaultEntryEntity>>
+
+    @Query("SELECT * FROM cloud_vault_entries WHERE isTrashed = 1 ORDER BY trashedAtMillis DESC")
+    fun observeTrashed(): Flow<List<CloudVaultEntryEntity>>
+
+    @Query("SELECT * FROM cloud_vault_entries WHERE isTrashed = 0 AND isAvailableOffline = 1 ORDER BY dateModifiedMillis DESC")
+    fun observeOffline(): Flow<List<CloudVaultEntryEntity>>
+
+    @Query("SELECT * FROM cloud_vault_entries WHERE isTrashed = 0 ORDER BY dateModifiedMillis DESC")
+    suspend fun getActiveEntriesList(): List<CloudVaultEntryEntity>
+
+    @Query("SELECT * FROM cloud_vault_entries WHERE isTrashed = 1 AND trashedAtMillis > 0 AND trashedAtMillis < :cutoffMillis")
+    suspend fun getExpiredTrashedEntries(cutoffMillis: Long): List<CloudVaultEntryEntity>
+
+    @Query("SELECT * FROM cloud_vault_entries WHERE isTrashed = 0 AND isLocked = 0 AND sha256 IN (SELECT sha256 FROM cloud_vault_entries WHERE isTrashed = 0 AND sha256 != '' GROUP BY sha256 HAVING COUNT(*) > 1) ORDER BY sha256, totalPlainSizeBytes DESC")
+    suspend fun findDuplicateEntries(): List<CloudVaultEntryEntity>
+
+    @Query("SELECT * FROM cloud_vault_entries WHERE isTrashed = 0 ORDER BY totalPlainSizeBytes DESC LIMIT :limit")
+    suspend fun getLargestActiveEntries(limit: Int = 50): List<CloudVaultEntryEntity>
+
+    @Query("SELECT * FROM cloud_vault_entries WHERE isTrashed = 0 AND isLocked = 0 ORDER BY dateModifiedMillis DESC")
     fun pagingAll(): PagingSource<Int, CloudVaultEntryEntity>
 
     @Query("SELECT * FROM cloud_vault_entries WHERE backupId = :backupId LIMIT 1")
     suspend fun getById(backupId: String): CloudVaultEntryEntity?
 
-    @Query("SELECT * FROM cloud_vault_entries WHERE sha256 = :sha AND sha256 != '' LIMIT 1")
+    @Query("SELECT * FROM cloud_vault_entries WHERE sha256 = :sha AND sha256 != '' AND isTrashed = 0 LIMIT 1")
     suspend fun findBySha256(sha: String): CloudVaultEntryEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -284,6 +314,18 @@ interface CloudVaultDao {
     @Query("UPDATE cloud_vault_entries SET isFavorite = :favorite WHERE backupId = :backupId")
     suspend fun setFavorite(backupId: String, favorite: Boolean)
 
+    @Query("UPDATE cloud_vault_entries SET isLocked = :locked WHERE backupId = :backupId")
+    suspend fun setLocked(backupId: String, locked: Boolean)
+
+    @Query("UPDATE cloud_vault_entries SET isTrashed = 1, trashedAtMillis = :now WHERE backupId = :backupId")
+    suspend fun moveToTrash(backupId: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE cloud_vault_entries SET isTrashed = 0, trashedAtMillis = 0 WHERE backupId = :backupId")
+    suspend fun restoreFromTrash(backupId: String)
+
+    @Query("UPDATE cloud_vault_entries SET isAvailableOffline = :pinned, offlineLocalPath = :localPath WHERE backupId = :backupId")
+    suspend fun setOfflinePinned(backupId: String, pinned: Boolean, localPath: String)
+
     @Query("UPDATE cloud_vault_entries SET thumbnailLocalPath = :path WHERE backupId = :backupId")
     suspend fun updateThumbnailPath(backupId: String, path: String)
 
@@ -293,8 +335,14 @@ interface CloudVaultDao {
     @Query("SELECT * FROM cloud_virtual_folders ORDER BY displayName ASC")
     fun observeFolders(): Flow<List<CloudFolderEntity>>
 
+    @Query("SELECT * FROM cloud_virtual_folders ORDER BY displayName ASC")
+    suspend fun getFoldersList(): List<CloudFolderEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFolder(folder: CloudFolderEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFolders(folders: List<CloudFolderEntity>)
 
     @Query("DELETE FROM cloud_virtual_folders WHERE folderPath = :path")
     suspend fun deleteFolder(path: String)
@@ -302,16 +350,25 @@ interface CloudVaultDao {
 
 @Dao
 interface GalleryMediaDao {
-    @Query("SELECT * FROM gallery_media_index ORDER BY dateTakenMillis DESC")
+    @Query("SELECT * FROM gallery_media_index WHERE isLocked = 0 AND isTrashed = 0 ORDER BY dateTakenMillis DESC")
     fun observeAll(): Flow<List<GalleryMediaEntity>>
 
-    @Query("SELECT * FROM gallery_media_index ORDER BY dateTakenMillis DESC")
+    @Query("SELECT * FROM gallery_media_index WHERE isLocked = 1 AND isTrashed = 0 ORDER BY dateTakenMillis DESC")
+    fun observeLocked(): Flow<List<GalleryMediaEntity>>
+
+    @Query("SELECT * FROM gallery_media_index WHERE isLocked = 0 AND isTrashed = 0 ORDER BY dateTakenMillis DESC")
     fun pagingAll(): PagingSource<Int, GalleryMediaEntity>
 
-    @Query("SELECT * FROM gallery_media_index WHERE syncState = 'BACKED_UP' AND localUri != '' ORDER BY dateTakenMillis ASC")
+    @Query("SELECT * FROM gallery_media_index WHERE isLocked = 0 AND isTrashed = 0 AND sha256 IN (SELECT sha256 FROM gallery_media_index WHERE isTrashed = 0 AND sha256 != '' GROUP BY sha256 HAVING COUNT(*) > 1) ORDER BY sha256, sizeBytes DESC")
+    suspend fun findDuplicateMedia(): List<GalleryMediaEntity>
+
+    @Query("SELECT * FROM gallery_media_index WHERE isTrashed = 0 ORDER BY sizeBytes DESC LIMIT :limit")
+    suspend fun getLargestMedia(limit: Int = 50): List<GalleryMediaEntity>
+
+    @Query("SELECT * FROM gallery_media_index WHERE syncState = 'BACKED_UP' AND localUri != '' AND isLocked = 0 AND isTrashed = 0 ORDER BY dateTakenMillis ASC")
     suspend fun getVerifiedBackedUpLocalItems(): List<GalleryMediaEntity>
 
-    @Query("SELECT * FROM gallery_media_index WHERE syncState = 'LOCAL_ONLY' ORDER BY dateTakenMillis DESC")
+    @Query("SELECT * FROM gallery_media_index WHERE syncState = 'LOCAL_ONLY' AND isTrashed = 0 ORDER BY dateTakenMillis DESC")
     suspend fun getPendingUploadItems(): List<GalleryMediaEntity>
 
     @Query("SELECT * FROM gallery_media_index WHERE mediaKey = :key LIMIT 1")
@@ -332,6 +389,9 @@ interface GalleryMediaDao {
     @Query("UPDATE gallery_media_index SET isFavorite = :fav WHERE mediaKey = :key")
     suspend fun setFavorite(key: String, fav: Boolean)
 
+    @Query("UPDATE gallery_media_index SET isLocked = :locked WHERE mediaKey = :key")
+    suspend fun setLocked(key: String, locked: Boolean)
+
     @Query("UPDATE gallery_media_index SET localUri = '', localPath = '', syncState = 'CLOUD_ONLY' WHERE mediaKey = :key")
     suspend fun markCloudOnly(key: String)
 
@@ -351,7 +411,7 @@ interface GalleryMediaDao {
         GalleryMediaEntity::class,
         CloudFolderEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -536,6 +596,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `cloud_vault_entries` ADD COLUMN `deviceModel` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `cloud_vault_entries` ADD COLUMN `isTrashed` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `cloud_vault_entries` ADD COLUMN `trashedAtMillis` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `cloud_vault_entries` ADD COLUMN `isLocked` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `cloud_vault_entries` ADD COLUMN `isAvailableOffline` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `cloud_vault_entries` ADD COLUMN `offlineLocalPath` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `gallery_media_index` ADD COLUMN `isLocked` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `gallery_media_index` ADD COLUMN `isTrashed` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `gallery_media_index` ADD COLUMN `trashedAtMillis` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -543,7 +617,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "televault_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

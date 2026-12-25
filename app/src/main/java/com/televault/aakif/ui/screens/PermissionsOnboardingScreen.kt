@@ -28,16 +28,24 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PermMedia
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,8 +62,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -64,6 +75,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.televault.aakif.backup.BackupAccessMode
+import com.televault.aakif.backup.RecoveryPhraseManager
 import com.televault.aakif.backup.ShizukuEngineStatus
 import com.televault.aakif.backup.TelegramMtprotoAuthStage
 import com.televault.aakif.backup.TelegramMtprotoAuthUiState
@@ -72,14 +84,16 @@ import com.televault.aakif.permissions.PermissionManager
 import com.televault.aakif.ui.theme.MintSuccess
 
 /**
- * Simple, welcoming Google-style 2-step first-launch onboarding:
+ * Simple, welcoming Google-style 3-step first-launch onboarding:
  *   Step 1: Connect Telegram account (Phone -> Verification Code -> 2FA if enabled)
- *   Step 2: Quick Permissions Checklist (Media, Notifications, Battery, Optional Shizuku)
+ *   Step 2: Vault Recovery Key (Vault Password OR 12-word recovery phrase)
+ *   Step 3: Quick Permissions Checklist (Media, Notifications, Battery, Optional Shizuku)
  */
 @Composable
 fun PermissionsOnboardingScreen(
     permissions: List<PermissionItemUi>,
     telegramLinked: Boolean = false,
+    recoveryKeyConfigured: Boolean = false,
     authState: TelegramMtprotoAuthUiState = TelegramMtprotoAuthUiState(),
     shizukuStatus: ShizukuEngineStatus = ShizukuEngineStatus(),
     startAtPermissionsStep: Boolean = false,
@@ -87,6 +101,7 @@ fun PermissionsOnboardingScreen(
     onVerifyOtp: (otp: String) -> Unit = {},
     onVerify2fa: (pw2fa: String) -> Unit = {},
     onResetAuth: () -> Unit = {},
+    onSaveRecoveryKey: (secret: String, recoveryType: String) -> Unit = { _, _ -> },
     onRefreshPermissions: () -> Unit,
     onRecheckShizuku: () -> Unit = {},
     onContinueToHome: () -> Unit
@@ -94,11 +109,18 @@ fun PermissionsOnboardingScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var step by remember(startAtPermissionsStep) {
-        mutableIntStateOf(if (startAtPermissionsStep || telegramLinked) 2 else 1)
+        mutableIntStateOf(
+            when {
+                startAtPermissionsStep -> 3
+                telegramLinked && recoveryKeyConfigured -> 3
+                telegramLinked -> 2
+                else -> 1
+            }
+        )
     }
 
     LaunchedEffect(telegramLinked) {
-        if (telegramLinked && step == 1) step = 2
+        if (telegramLinked && step == 1) step = if (recoveryKeyConfigured) 3 else 2
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -135,14 +157,14 @@ fun PermissionsOnboardingScreen(
                 .widthIn(max = 560.dp)
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
-            // Simple 2-step indicator
+            // Simple 3-step indicator
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Step $step of 2",
+                    text = "Step $step of 3",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -156,7 +178,7 @@ fun PermissionsOnboardingScreen(
             }
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
-                progress = { if (step == 1) 0.5f else 1f },
+                progress = { step / 3f },
                 strokeCap = StrokeCap.Round,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -171,39 +193,51 @@ fun PermissionsOnboardingScreen(
                 label = "onboardingStep",
                 modifier = Modifier.weight(1f)
             ) { currentStep ->
-                if (currentStep == 1) {
-                    StepOneTelegramLogin(
-                        authState = authState,
-                        onSendCode = onSendCode,
-                        onVerifyOtp = onVerifyOtp,
-                        onVerify2fa = onVerify2fa,
-                        onResetAuth = onResetAuth,
-                        onSkipToPermissions = { step = 2 }
-                    )
-                } else {
-                    StepTwoQuickPermissions(
-                        mediaGranted = mediaGranted,
-                        notificationsGranted = notificationsGranted,
-                        batteryUnrestricted = batteryUnrestricted,
-                        shizukuConnected = shizukuConnected,
-                        onAllowMedia = {
-                            runtimePermLauncher.launch(PermissionManager.runtimePermissionsForDevice().toTypedArray())
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionManager.isAllFilesAccessGranted(context)) {
-                                runCatching { context.startActivity(PermissionManager.buildAllFilesAccessIntent(context)) }
+                when (currentStep) {
+                    1 -> {
+                        StepOneTelegramLogin(
+                            authState = authState,
+                            onSendCode = onSendCode,
+                            onVerifyOtp = onVerifyOtp,
+                            onVerify2fa = onVerify2fa,
+                            onResetAuth = onResetAuth,
+                            onSkipToNext = { step = 2 }
+                        )
+                    }
+                    2 -> {
+                        StepTwoVaultRecoveryKey(
+                            onSaveKey = { secret, type ->
+                                onSaveRecoveryKey(secret, type)
+                                step = 3
+                            },
+                            onSkipForNow = { step = 3 }
+                        )
+                    }
+                    else -> {
+                        StepThreeQuickPermissions(
+                            mediaGranted = mediaGranted,
+                            notificationsGranted = notificationsGranted,
+                            batteryUnrestricted = batteryUnrestricted,
+                            shizukuConnected = shizukuConnected,
+                            onAllowMedia = {
+                                runtimePermLauncher.launch(PermissionManager.runtimePermissionsForDevice().toTypedArray())
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionManager.isAllFilesAccessGranted(context)) {
+                                    runCatching { context.startActivity(PermissionManager.buildAllFilesAccessIntent(context)) }
+                                }
+                            },
+                            onAllowNotifications = {
+                                runtimePermLauncher.launch(PermissionManager.runtimePermissionsForDevice().toTypedArray())
+                            },
+                            onAllowBattery = {
+                                runCatching { context.startActivity(PermissionManager.buildBatteryOptimizationIntent(context)) }
+                            },
+                            onCheckShizuku = onRecheckShizuku,
+                            onFinish = {
+                                onRefreshPermissions()
+                                onContinueToHome()
                             }
-                        },
-                        onAllowNotifications = {
-                            runtimePermLauncher.launch(PermissionManager.runtimePermissionsForDevice().toTypedArray())
-                        },
-                        onAllowBattery = {
-                            runCatching { context.startActivity(PermissionManager.buildBatteryOptimizationIntent(context)) }
-                        },
-                        onCheckShizuku = onRecheckShizuku,
-                        onFinish = {
-                            onRefreshPermissions()
-                            onContinueToHome()
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -217,7 +251,7 @@ private fun StepOneTelegramLogin(
     onVerifyOtp: (String) -> Unit,
     onVerify2fa: (String) -> Unit,
     onResetAuth: () -> Unit,
-    onSkipToPermissions: () -> Unit
+    onSkipToNext: () -> Unit
 ) {
     var phone by remember { mutableStateOf("") }
     var otp by remember { mutableStateOf("") }
@@ -378,7 +412,7 @@ private fun StepOneTelegramLogin(
 
         Spacer(Modifier.height(12.dp))
         TextButton(
-            onClick = onSkipToPermissions,
+            onClick = onSkipToNext,
             modifier = Modifier.testTag("onboarding_skip_telegram_button")
         ) {
             Text("Skip for now")
@@ -387,7 +421,198 @@ private fun StepOneTelegramLogin(
 }
 
 @Composable
-private fun StepTwoQuickPermissions(
+private fun StepTwoVaultRecoveryKey(
+    onSaveKey: (secret: String, recoveryType: String) -> Unit,
+    onSkipForNow: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    var mode by remember { mutableIntStateOf(0) } // 0 = 12-word phrase, 1 = Password
+    var phrase by remember { mutableStateOf(RecoveryPhraseManager.generate12WordPhrase()) }
+    var phraseCopied by remember { mutableStateOf(false) }
+    var phraseConfirmed by remember { mutableStateOf(false) }
+    var vaultPassword by remember { mutableStateOf("") }
+    var vaultPasswordConfirm by remember { mutableStateOf("") }
+
+    val passwordValid = vaultPassword.trim().length >= 6 && vaultPassword == vaultPasswordConfirm
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "Vault Recovery Key",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Protects your encrypted cloud files and lets you recover your folder index on a new phone.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(18.dp))
+
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = mode == 0,
+                    onClick = { mode = 0 },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2)
+                ) { Text("12-Word Phrase") }
+                SegmentedButton(
+                    selected = mode == 1,
+                    onClick = { mode = 1 },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2)
+                ) { Text("Vault Password") }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            if (mode == 0) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Text(
+                            text = phrase,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(phrase))
+                                    phraseCopied = true
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("recovery_copy_phrase_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (phraseCopied) "Copied" else "Copy")
+                            }
+                            IconButton(
+                                onClick = {
+                                    phrase = RecoveryPhraseManager.generate12WordPhrase()
+                                    phraseCopied = false
+                                    phraseConfirmed = false
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate phrase")
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Checkbox(
+                        checked = phraseConfirmed,
+                        onCheckedChange = { phraseConfirmed = it },
+                        modifier = Modifier.testTag("recovery_phrase_confirm_checkbox")
+                    )
+                    Text(
+                        text = "I saved this 12-word recovery phrase somewhere safe.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                OutlinedTextField(
+                    value = vaultPassword,
+                    onValueChange = { vaultPassword = it },
+                    label = { Text("Create Vault Password (6+ chars)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("recovery_password_input")
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = vaultPasswordConfirm,
+                    onValueChange = { vaultPasswordConfirm = it },
+                    label = { Text("Confirm Vault Password") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (vaultPasswordConfirm.isNotEmpty() && vaultPassword != vaultPasswordConfirm) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Passwords do not match.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = {
+                if (mode == 0) onSaveKey(phrase, "PHRASE_12")
+                else onSaveKey(vaultPassword.trim(), "PASSWORD")
+            },
+            enabled = if (mode == 0) phraseConfirmed else passwordValid,
+            shape = RoundedCornerShape(999.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .testTag("recovery_save_continue_button")
+        ) {
+            Text("Save Key & Continue", fontWeight = FontWeight.Bold)
+        }
+        TextButton(
+            onClick = onSkipForNow,
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .testTag("recovery_skip_button")
+        ) {
+            Text("Set up later in Settings")
+        }
+    }
+}
+
+@Composable
+private fun StepThreeQuickPermissions(
     mediaGranted: Boolean,
     notificationsGranted: Boolean,
     batteryUnrestricted: Boolean,

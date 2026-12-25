@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -142,7 +143,10 @@ fun FilesManagerScreen(
     onAddSafFolder: (Uri) -> Unit,
     onOpenLocalFile: (LocalStorageItem) -> Unit,
     onUploadLocalFile: (LocalStorageItem) -> Unit,
-    onDeleteLocalItems: (List<LocalStorageItem>) -> Unit
+    onDeleteLocalItems: (List<LocalStorageItem>) -> Unit,
+    onPinOffline: (CloudVaultEntryEntity) -> Unit = {},
+    onMoveToLocked: (CloudVaultEntryEntity) -> Unit = {},
+    onMoveToTrash: (List<CloudVaultEntryEntity>) -> Unit = onDeleteCloudEntries
 ) {
     var activeSource by remember { mutableStateOf(FileManagerSource.CLOUD) }
     var searchQuery by remember { mutableStateOf("") }
@@ -331,7 +335,7 @@ fun FilesManagerScreen(
                         IconButton(onClick = {
                             if (activeSource == FileManagerSource.CLOUD) {
                                 val targets = cloudEntries.filter { it.backupId in selectedCloudIds }
-                                onDeleteCloudEntries(targets)
+                                onMoveToTrash(targets)
                                 selectedCloudIds = emptySet()
                             } else {
                                 val targets = localItems.filter { it.path in selectedLocalPaths }
@@ -340,7 +344,7 @@ fun FilesManagerScreen(
                                 localRefreshTick++
                             }
                         }) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete selected", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Rounded.Delete, contentDescription = "Move to Trash", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -858,6 +862,31 @@ fun FilesManagerScreen(
                 }
                 if (chunks.size > 12) {
                     Text("+ ${chunks.size - 12} more encrypted chunk(s)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            propertiesTarget = null
+                            onPinOffline(pTarget)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.OfflinePin, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (pTarget.isAvailableOffline) "Pinned" else "Offline", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            propertiesTarget = null
+                            onMoveToLocked(pTarget)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Lock", maxLines = 1)
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {

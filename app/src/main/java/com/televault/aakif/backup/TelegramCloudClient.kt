@@ -231,7 +231,11 @@ class TelegramCloudClient {
         apiHash: String = ""
     ): Result<TelegramMtprotoSendCodeResponse> = withContext(Dispatchers.IO) {
         if (isDirectOnDeviceMode(backendBaseUrl)) {
-            return@withContext DirectTelegramMtprotoManager.sendPhoneLoginCode(phoneNumber)
+            return@withContext DirectTelegramMtprotoManager.sendPhoneLoginCode(
+                phoneNumber = phoneNumber,
+                apiId = apiId,
+                apiHash = apiHash
+            )
         }
         runCatching {
             val base = validateBackendUrl(backendBaseUrl).getOrThrow()
