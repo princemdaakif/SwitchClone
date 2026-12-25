@@ -134,6 +134,7 @@ import com.televault.aakif.permissions.PermissionManager
 import com.televault.aakif.ui.components.FilesListShimmerSkeleton
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
+import com.televault.aakif.util.SearchQueryMatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -359,10 +360,13 @@ fun FilesManagerScreen(
         val list = cloudEntries.filter { entry ->
             val matchFolder = if (debouncedSearchQuery.isNotBlank() || selectedCategory != FileCategoryFilter.ALL) true
             else entry.virtualFolderPath == currentCloudFolder
-            val matchQuery = debouncedSearchQuery.isBlank() ||
-                entry.originalFileName.contains(debouncedSearchQuery, ignoreCase = true) ||
-                entry.backupId.contains(debouncedSearchQuery, ignoreCase = true) ||
-                entry.categoryId.contains(debouncedSearchQuery, ignoreCase = true)
+            val matchQuery = SearchQueryMatcher.matches(
+                query = debouncedSearchQuery,
+                fileName = entry.originalFileName,
+                mimeType = entry.mimeType,
+                timestampMillis = entry.dateModifiedMillis,
+                extraText = "${entry.backupId} ${entry.categoryId} ${entry.virtualFolderPath}"
+            )
             val matchCat = matchesCategory(entry.originalFileName, entry.mimeType, entry.categoryId, selectedCategory)
             matchFolder && matchQuery && matchCat
         }
@@ -377,7 +381,13 @@ fun FilesManagerScreen(
 
     val filteredLocalItems = remember(localItems, debouncedSearchQuery, selectedCategory, sortField, sortAscending) {
         val list = localItems.filter { item ->
-            val matchQuery = debouncedSearchQuery.isBlank() || item.name.contains(debouncedSearchQuery, ignoreCase = true)
+            val matchQuery = SearchQueryMatcher.matches(
+                query = debouncedSearchQuery,
+                fileName = item.name,
+                mimeType = item.mimeType,
+                timestampMillis = item.lastModifiedMillis,
+                extraText = item.folderTag
+            )
             val matchCat = if (item.isDirectory && debouncedSearchQuery.isBlank()) {
                 selectedCategory == FileCategoryFilter.ALL
             } else {
@@ -602,8 +612,8 @@ fun FilesManagerScreen(
                 onValueChange = { searchQuery = it },
                 placeholder = {
                     Text(
-                        if (activeSource == FileManagerSource.CLOUD) "Search cloud files..."
-                        else "Search phone files..."
+                        if (activeSource == FileManagerSource.CLOUD) "Search name, date, or type (e.g. dec video)"
+                        else "Search phone name, date, or type..."
                     )
                 },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },

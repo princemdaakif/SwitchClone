@@ -357,54 +357,148 @@ if (typeof globalThis.Buffer === "undefined" || typeof globalThis.Buffer.isBuffe
       };
 
       let inputFile;
+      const resumeKey = String(params.resumeKey || "");
+      const concurrency = Math.max(1, Math.min(4, Number(params.concurrency || 4)));
+      const hasResumeBridge =
+        resumeKey &&
+        globalThis.TeleVaultNativeBridge &&
+        typeof globalThis.TeleVaultNativeBridge.loadUploadResumeState === "function" &&
+        typeof globalThis.TeleVaultNativeBridge.saveUploadResumeState === "function" &&
+        typeof globalThis.TeleVaultNativeBridge.clearUploadResumeState === "function";
+
       if (hasSliceBridge && declaredSize > 0) {
         const isBig = totalBytes > BIG_FILE_THRESHOLD;
         const totalParts = Math.max(1, Math.ceil(totalBytes / MTPROTO_PART_SIZE));
-        const fileId = helpers.generateRandomLong(true);
-        emitProgress(0);
+        const completedParts = new Set();
+        let fileId = null;
 
-        let sentBytes = 0;
-        for (let partIdx = 0; partIdx < totalParts; partIdx++) {
-          const offset = partIdx * MTPROTO_PART_SIZE;
-          const wantedLen = Math.min(MTPROTO_PART_SIZE, totalBytes - offset);
-          const b64 = globalThis.TeleVaultNativeBridge.readLocalPartSlice(uploadId, offset, wantedLen);
-          if (!b64) {
-            throw new Error("Unable to read backup part slice at offset " + offset);
-          }
-          const sliceU8 = base64ToUint8(b64);
-          const payloadBytes = toMtprotoBytes(sliceU8);
-
-          let uploaded = false;
-          let lastErr = null;
-          for (let attempt = 1; attempt <= 3; attempt++) {
-            try {
-              const req = isBig
-                ? new Api.upload.SaveBigFilePart({
-                    fileId,
-                    filePart: partIdx,
-                    fileTotalParts: totalParts,
-                    bytes: payloadBytes
-                  })
-                : new Api.upload.SaveFilePart({
-                    fileId,
-                    filePart: partIdx,
-                    bytes: payloadBytes
-                  });
-              await client.invoke(req);
-              uploaded = true;
-              break;
-            } catch (err) {
-              lastErr = err;
-              if (attempt < 3) {
-                await new Promise((r) => setTimeout(r, 800 * attempt));
+        if (hasResumeBridge) {
+          try {
+            const rawState = globalThis.TeleVaultNativeBridge.loadUploadResumeState(resumeKey);
+            if (rawState) {
+              const parsed = JSON.parse(rawState);
+              if (
+                parsed &&
+                parsed.fileIdStr &&
+                Number(parsed.totalParts) === totalParts &&
+                Array.isArray(parsed.doneParts) &&
+                typeof helpers.returnBigInt === "function"
+              ) {
+                fileId = helpers.returnBigInt(String(parsed.fileIdStr));
+                for (const p of parsed.doneParts) {
+                  const idx = Number(p);
+                  if (idx >= 0 && idx < totalParts) completedParts.add(idx);
+                }
               }
             }
+          } catch (_) {
+            fileId = null;
+            completedParts.clear();
           }
-          if (!uploaded) {
-            throw lastErr || new Error("Failed to upload MTProto part " + (partIdx + 1) + "/" + totalParts);
+        }
+        if (!fileId) {
+          fileId = helpers.generateRandomLong(true);
+        }
+        const fileIdStr = String(fileId.toString());
+
+        const persistResume = () => {
+          if (!hasResumeBridge) return;
+          try {
+            globalThis.TeleVaultNativeBridge.saveUploadResumeState(
+              resumeKey,
+              JSON.stringify({
+                fileIdStr,
+                totalParts,
+                doneParts: Array.from(completedParts)
+              })
+            );
+          } catch (_) {}
+        };
+
+        let sentBytes = 0;
+        const pendingIndices = [];
+        for (let i = 0; i < totalParts; i++) {
+          const off = i * MTPROTO_PART_SIZE;
+          const partLen = Math.min(MTPROTO_PART_SIZE, totalBytes - off);
+          if (completedParts.has(i)) {
+            sentBytes += partLen;
+          } else {
+            pendingIndices.push(i);
           }
-          sentBytes += sliceU8.byteLength;
-          emitProgress(sentBytes);
+        }
+        emitProgress(sentBytes);
+
+        let queueCursor = 0;
+        let firstError = null;
+        let completedSinceSave = 0;
+
+        const runWorker = async () => {
+          while (!firstError) {
+            const cursor = queueCursor++;
+            if (cursor >= pendingIndices.length) return;
+            const partIdx = pendingIndices[cursor];
+            const offset = partIdx * MTPROTO_PART_SIZE;
+            const wantedLen = Math.min(MTPROTO_PART_SIZE, totalBytes - offset);
+            const b64 = globalThis.TeleVaultNativeBridge.readLocalPartSlice(uploadId, offset, wantedLen);
+            if (!b64) {
+              firstError = new Error("Unable to read backup part slice at offset " + offset);
+              return;
+            }
+            const sliceU8 = base64ToUint8(b64);
+            const payloadBytes = toMtprotoBytes(sliceU8);
+
+            let uploaded = false;
+            let lastErr = null;
+            for (let attempt = 1; attempt <= 4; attempt++) {
+              try {
+                const req = isBig
+                  ? new Api.upload.SaveBigFilePart({
+                      fileId,
+                      filePart: partIdx,
+                      fileTotalParts: totalParts,
+                      bytes: payloadBytes
+                    })
+                  : new Api.upload.SaveFilePart({
+                      fileId,
+                      filePart: partIdx,
+                      bytes: payloadBytes
+                    });
+                await client.invoke(req);
+                uploaded = true;
+                break;
+              } catch (err) {
+                lastErr = err;
+                if (attempt < 4) {
+                  await new Promise((r) => setTimeout(r, 600 * attempt));
+                }
+              }
+            }
+            if (!uploaded) {
+              persistResume();
+              firstError = lastErr || new Error("Failed to upload MTProto part " + (partIdx + 1) + "/" + totalParts);
+              return;
+            }
+            completedParts.add(partIdx);
+            sentBytes += sliceU8.byteLength;
+            emitProgress(sentBytes);
+            completedSinceSave++;
+            if (completedSinceSave >= 4) {
+              completedSinceSave = 0;
+              persistResume();
+            }
+          }
+        };
+
+        const workerCount = Math.min(concurrency, pendingIndices.length || 1);
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        if (firstError) {
+          persistResume();
+          throw firstError;
+        }
+        if (hasResumeBridge) {
+          try {
+            globalThis.TeleVaultNativeBridge.clearUploadResumeState(resumeKey);
+          } catch (_) {}
         }
 
         inputFile = isBig

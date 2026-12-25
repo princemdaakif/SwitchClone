@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -531,6 +532,13 @@ private fun TeleVaultAppRoot(
                 testTag = "bottom_nav_files"
             ),
             TopLevelNavItem(
+                route = RouteLockedFolder,
+                label = "Vault",
+                selectedIcon = Icons.Rounded.Lock,
+                unselectedIcon = Icons.Outlined.Lock,
+                testTag = "bottom_nav_vault"
+            ),
+            TopLevelNavItem(
                 route = RouteBackup,
                 label = "Backup",
                 selectedIcon = Icons.Rounded.Backup,
@@ -546,6 +554,7 @@ private fun TeleVaultAppRoot(
         dest.hasRoute(RouteHome::class) ||
             dest.hasRoute(RoutePhotos::class) ||
             dest.hasRoute(RouteFiles::class) ||
+            dest.hasRoute(RouteLockedFolder::class) ||
             dest.hasRoute(RouteBackup::class)
     } == true
 

@@ -427,6 +427,30 @@ object DirectTelegramMtprotoManager {
                 }
             }.getOrDefault("")
         }
+
+        @JavascriptInterface
+        fun loadUploadResumeState(resumeKey: String): String {
+            if (resumeKey.isBlank()) return ""
+            val ctx = appContext ?: return ""
+            val sp = ctx.getSharedPreferences("televault_upload_resume", Context.MODE_PRIVATE)
+            return sp.getString(resumeKey, "").orEmpty()
+        }
+
+        @JavascriptInterface
+        fun saveUploadResumeState(resumeKey: String, stateJson: String) {
+            if (resumeKey.isBlank() || stateJson.isBlank()) return
+            val ctx = appContext ?: return
+            val sp = ctx.getSharedPreferences("televault_upload_resume", Context.MODE_PRIVATE)
+            sp.edit().putString(resumeKey, stateJson).apply()
+        }
+
+        @JavascriptInterface
+        fun clearUploadResumeState(resumeKey: String) {
+            if (resumeKey.isBlank()) return
+            val ctx = appContext ?: return
+            val sp = ctx.getSharedPreferences("televault_upload_resume", Context.MODE_PRIVATE)
+            sp.edit().remove(resumeKey).apply()
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -616,12 +640,15 @@ object DirectTelegramMtprotoManager {
         pendingUploadFiles[uploadId] = file
         activeUploadProgressCallbacks[uploadId] = onBytesSent
         try {
+            val resumeKey = "${file.name}_${totalSize}_${file.lastModified()}"
             val reqJson = buildString {
                 append("{")
                 append("\"sessionString\":${json.encodeToString(sessionString)},")
                 append("\"uploadId\":${json.encodeToString(uploadId)},")
+                append("\"resumeKey\":${json.encodeToString(resumeKey)},")
                 append("\"fileName\":${json.encodeToString(file.name)},")
                 append("\"fileSize\":$totalSize,")
+                append("\"concurrency\":4,")
                 append("\"caption\":${json.encodeToString(captionText)}")
                 append("}")
             }

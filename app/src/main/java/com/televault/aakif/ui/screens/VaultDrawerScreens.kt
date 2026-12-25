@@ -213,10 +213,14 @@ fun LockedFolderScreen(
                 ok
             },
             onBiometricSuccess = { unlocked = true },
-            title = "Secure Locked Folder",
-            subtitle = "Authenticate with fingerprint, face, or screen lock to unlock private items",
+            title = "Private Vault",
+            subtitle = if (hasPinConfigured) {
+                "Enter your PIN or use biometrics to access private files"
+            } else {
+                "Authenticate with fingerprint, face, or screen lock to unlock private items"
+            },
             onCancel = onBack,
-            biometricOnly = true
+            biometricOnly = !hasPinConfigured
         )
         return
     }

@@ -172,4 +172,36 @@ class VaultUpgradeTests {
 
         PendingCloudActionQueue.queueFile(context).delete()
     }
+
+    @Test
+    fun searchQueryMatcher_matchesNameDateAndType() {
+        val dec2026Millis = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 25, 12, 0, 0)
+        }.timeInMillis
+
+        assertTrue(
+            com.televault.aakif.util.SearchQueryMatcher.matches(
+                query = "dec 2026 video whatsapp",
+                fileName = "VID-20261225-WA0001.mp4",
+                mimeType = "video/mp4",
+                timestampMillis = dec2026Millis
+            )
+        )
+        assertTrue(
+            com.televault.aakif.util.SearchQueryMatcher.matches(
+                query = "pdf document",
+                fileName = "Tax_Receipt.pdf",
+                mimeType = "application/pdf",
+                timestampMillis = dec2026Millis
+            )
+        )
+        assertFalse(
+            com.televault.aakif.util.SearchQueryMatcher.matches(
+                query = "january video",
+                fileName = "VID-20261225-WA0001.mp4",
+                mimeType = "video/mp4",
+                timestampMillis = dec2026Millis
+            )
+        )
+    }
 }

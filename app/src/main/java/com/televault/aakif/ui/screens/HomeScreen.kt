@@ -33,9 +33,11 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -64,6 +66,7 @@ import com.televault.aakif.backup.TransferQueueStatus
 import com.televault.aakif.data.local.CloudBackupRunEntity
 import com.televault.aakif.data.local.CloudVaultEntryEntity
 import com.televault.aakif.data.local.GalleryMediaEntity
+import com.televault.aakif.data.model.MediaSyncState
 import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.ui.components.BackupQueueBottomSheet
 import com.televault.aakif.ui.components.CloudLiveProgressBanner
@@ -72,6 +75,7 @@ import com.televault.aakif.ui.components.HomeRecentShimmerSkeleton
 import com.televault.aakif.ui.theme.AmberBadge
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
+import com.televault.aakif.util.SearchQueryMatcher
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -181,7 +185,15 @@ fun HomeScreen(
     val recentItems = remember(recentFiles, recentPhotos, searchQuery) {
         val q = searchQuery.trim()
         val fileRecents = recentFiles
-            .filter { q.isEmpty() || it.originalFileName.contains(q, ignoreCase = true) }
+            .filter {
+                SearchQueryMatcher.matches(
+                    query = q,
+                    fileName = it.originalFileName,
+                    mimeType = it.mimeType,
+                    timestampMillis = it.dateModifiedMillis,
+                    extraText = "${it.categoryId} ${it.virtualFolderPath} ${it.backupId}"
+                )
+            }
             .map { entry ->
                 val thumb: Any? = entry.thumbnailLocalPath.takeIf { it.isNotBlank() }
                     ?.let(::File)
@@ -189,7 +201,15 @@ fun HomeScreen(
                 HomeRecentItem.FileItem(entry, thumb)
             }
         val photoRecents = recentPhotos
-            .filter { q.isEmpty() || it.displayName.contains(q, ignoreCase = true) }
+            .filter {
+                SearchQueryMatcher.matches(
+                    query = q,
+                    fileName = it.displayName,
+                    mimeType = it.mimeType,
+                    timestampMillis = it.dateTakenMillis,
+                    extraText = "${it.bucketName} ${if (it.isVideo) "video" else "photo"}"
+                )
+            }
             .filter { media ->
                 fileRecents.none { it.entry.backupId == media.cloudBackupId }
             }
@@ -202,7 +222,47 @@ fun HomeScreen(
                 HomeRecentItem.PhotoItem(media, thumb)
             }
         val merged = (fileRecents + photoRecents).sortedByDescending { it.timestampMillis }
-        if (q.isEmpty()) merged.take(8) else merged.take(20)
+        if (q.isEmpty()) merged.take(8) else merged.take(24)
+    }
+
+    val insights = remember(recentFiles, recentPhotos, cloudStorageUsedBytes) {
+        var photosBytes = 0L
+        var videosBytes = 0L
+        var docsBytes = 0L
+        var appsBytes = 0L
+        var otherBytes = 0L
+        recentFiles.forEach { entry ->
+            val size = entry.totalPlainSizeBytes.coerceAtLeast(0L)
+            val ext = entry.originalFileName.substringAfterLast('.', "").lowercase(Locale.US)
+            val mime = entry.mimeType.lowercase(Locale.US)
+            when {
+                mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "heic", "gif") -> photosBytes += size
+                mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "avi", "webm") -> videosBytes += size
+                ext == "apk" || entry.categoryId.contains("APP", ignoreCase = true) -> appsBytes += size
+                mime.startsWith("text/") || ext in setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv") -> docsBytes += size
+                else -> otherBytes += size
+            }
+        }
+        val totalGallery = recentPhotos.size
+        val backedUpGallery = recentPhotos.count {
+            it.syncState == MediaSyncState.BACKED_UP || it.syncState == MediaSyncState.CLOUD_ONLY
+        }
+        val pendingGallery = (totalGallery - backedUpGallery).coerceAtLeast(0)
+        val pct = if (totalGallery > 0) (backedUpGallery * 100) / totalGallery else if (recentFiles.isNotEmpty()) 100 else 0
+        val breakdownTotal = (photosBytes + videosBytes + docsBytes + appsBytes + otherBytes).coerceAtLeast(1L)
+        HomeInsightsSummary(
+            protectionPercent = pct,
+            backedUpGalleryCount = backedUpGallery,
+            totalGalleryCount = totalGallery,
+            pendingGalleryCount = pendingGallery,
+            totalFilesCount = recentFiles.size,
+            photosBytes = photosBytes,
+            videosBytes = videosBytes,
+            docsBytes = docsBytes,
+            appsBytes = appsBytes,
+            otherBytes = otherBytes,
+            breakdownTotalBytes = breakdownTotal
+        )
     }
 
     Box(
@@ -428,6 +488,18 @@ fun HomeScreen(
                                     .testTag("home_tile_app_backups")
                             )
                         }
+                    }
+                }
+
+                // Richer Backup Insights Card (protection ring + segmented storage bar)
+                if (searchQuery.isBlank() && (recentFiles.isNotEmpty() || recentPhotos.isNotEmpty())) {
+                    item(key = "home_backup_insights", contentType = "insights_card") {
+                        HomeBackupInsightsCard(
+                            insights = insights,
+                            autoBackupEnabled = photoBackupSchedule != PhotoBackupSchedule.OFF,
+                            onBackUpPendingClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
+                            onOpenStorageClick = onOpenFilesClick
+                        )
                     }
                 }
 
@@ -669,5 +741,201 @@ private fun HomeQuickTile(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+private data class HomeInsightsSummary(
+    val protectionPercent: Int,
+    val backedUpGalleryCount: Int,
+    val totalGalleryCount: Int,
+    val pendingGalleryCount: Int,
+    val totalFilesCount: Int,
+    val photosBytes: Long,
+    val videosBytes: Long,
+    val docsBytes: Long,
+    val appsBytes: Long,
+    val otherBytes: Long,
+    val breakdownTotalBytes: Long
+)
+
+@Composable
+private fun HomeBackupInsightsCard(
+    insights: HomeInsightsSummary,
+    autoBackupEnabled: Boolean,
+    onBackUpPendingClick: () -> Unit,
+    onOpenStorageClick: () -> Unit
+) {
+    val photoColor = Color(0xFF3B82F6)
+    val videoColor = Color(0xFF8B5CF6)
+    val docsColor = Color(0xFF10B981)
+    val appsColor = Color(0xFFF59E0B)
+    val otherColor = Color(0xFF64748B)
+    val ringColor = when {
+        insights.protectionPercent >= 80 -> MintSuccess
+        insights.protectionPercent >= 40 -> AmberBadge
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(onClick = onOpenStorageClick)
+            .testTag("home_insights_card")
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.padding(16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(58.dp)) {
+                    CircularProgressIndicator(
+                        progress = { (insights.protectionPercent / 100f).coerceIn(0.03f, 1f) },
+                        strokeWidth = 6.dp,
+                        color = ringColor,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Text(
+                        text = "${insights.protectionPercent}%",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = ringColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Backup Insights",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = if (insights.totalGalleryCount > 0) {
+                            "${insights.backedUpGalleryCount} of ${insights.totalGalleryCount} photos & videos backed up"
+                        } else {
+                            "${insights.totalFilesCount} encrypted cloud file(s) stored"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (autoBackupEnabled) "Auto-backup active • AES-256 encrypted" else "Manual backup mode • AES-256 encrypted",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (autoBackupEnabled) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Segmented Storage Breakdown Bar
+            if (insights.totalFilesCount > 0) {
+                val segments = listOf(
+                    photoColor to insights.photosBytes,
+                    videoColor to insights.videosBytes,
+                    docsColor to insights.docsBytes,
+                    appsColor to insights.appsBytes,
+                    otherColor to insights.otherBytes
+                ).filter { it.second > 0L }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(9.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                ) {
+                    segments.forEach { (color, bytes) ->
+                        val weight = (bytes.toFloat() / insights.breakdownTotalBytes.toFloat()).coerceAtLeast(0.04f)
+                        Box(
+                            modifier = Modifier
+                                .weight(weight)
+                                .fillMaxSize()
+                                .background(color)
+                        )
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    InsightLegendDot("Photos", insights.photosBytes, photoColor)
+                    InsightLegendDot("Videos", insights.videosBytes, videoColor)
+                    InsightLegendDot("Docs", insights.docsBytes, docsColor)
+                    InsightLegendDot("Apps", insights.appsBytes, appsColor)
+                }
+            }
+
+            if (insights.pendingGalleryCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onBackUpPendingClick)
+                        .testTag("home_insights_backup_pending_cta")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "${insights.pendingGalleryCount} item(s) waiting for backup",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Back up",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InsightLegendDot(label: String, bytes: Long, color: Color) {
+    Column(horizontalAlignment = Alignment.Start) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(color)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            text = Formatters.formatBytes(bytes),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
