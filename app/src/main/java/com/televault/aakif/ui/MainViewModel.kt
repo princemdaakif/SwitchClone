@@ -644,10 +644,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSmooth120HzEnabled(enabled: Boolean) { viewModelScope.launch { settingsRepo.setSmooth120HzEnabled(enabled) } }
     fun updateSilentAppRestoreEnabled(enabled: Boolean) { viewModelScope.launch { settingsRepo.setSilentAppRestoreEnabled(enabled) } }
 
+    val appUpdateInstallState = UpdateChecker.installState
+
+    fun autoCheckForUpdatesOnLaunch() {
+        if (_isCheckingUpdate.value || _appUpdateInfo.value != null) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            val res = UpdateChecker.checkForUpdates()
+            _isCheckingUpdate.value = false
+            res.onSuccess { info ->
+                if (info.hasUpdate) {
+                    _appUpdateInfo.value = info
+                }
+            }
+        }
+    }
+
     fun checkForAppUpdates() {
         if (_isCheckingUpdate.value) return
         viewModelScope.launch {
             _isCheckingUpdate.value = true
+            UpdateChecker.resetInstallState()
             val res = UpdateChecker.checkForUpdates()
             _isCheckingUpdate.value = false
             res.onSuccess { info ->
@@ -658,7 +675,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearAppUpdateInfo() { _appUpdateInfo.value = null }
+    fun downloadAndInstallAppUpdate(info: AppUpdateInfo) {
+        viewModelScope.launch {
+            if (!UpdateChecker.canInstallPackages(context)) {
+                UpdateChecker.emitInstallState(
+                    com.televault.aakif.util.ApkInstallState.Error(
+                        "Enable 'Install unknown apps' for TeleVault, then tap Update Now again."
+                    )
+                )
+                UpdateChecker.openInstallUnknownAppsSettings(context)
+                return@launch
+            }
+            val dl = UpdateChecker.downloadUpdateApk(context, info)
+            dl.onSuccess { apkFile ->
+                UpdateChecker.installApkSilentlyInPlace(context, apkFile)
+            }.onFailure { err ->
+                _uiNotice.value = err.message ?: "Failed to download update APK"
+            }
+        }
+    }
+
+    fun installLocalUpdateApk(uri: Uri) {
+        viewModelScope.launch {
+            UpdateChecker.installLocalApkUri(context, uri)
+                .onFailure { err ->
+                    _uiNotice.value = err.message ?: "Unable to install update APK"
+                }
+        }
+    }
+
+    fun clearAppUpdateInfo() {
+        _appUpdateInfo.value = null
+        UpdateChecker.resetInstallState()
+    }
 
     fun updateCloudSchedule(mode: BackupScheduleMode) {
         viewModelScope.launch {
@@ -3311,41 +3360,132 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         currentList: List<GalleryMediaEntity>,
         onNeedPassword: (CloudVaultEntryEntity) -> Unit
     ) {
-        if (item.localUri.isNotBlank()) {
-            if (item.isVideo) {
-                _activeMediaViewer.value = ActiveMediaViewer.Video(item.displayName, Uri.parse(item.localUri), isTeleVaultStream = false)
-            } else {
-                val photoList = currentList.filter { !it.isVideo }.map {
-                    PhotoViewerItem(
-                        key = it.mediaKey,
-                        title = it.displayName,
-                        localUri = it.localUri,
-                        thumbnailPath = it.thumbnailPath,
-                        cloudBackupId = it.cloudBackupId,
-                        sizeBytes = it.sizeBytes,
-                        dateTakenMillis = it.dateTakenMillis,
-                        isFavorite = it.isFavorite,
-                        isCloudOnly = it.syncState == MediaSyncState.CLOUD_ONLY
-                    )
+        if (item.isVideo) {
+            if (item.localUri.isNotBlank()) {
+                _activeMediaViewer.value = ActiveMediaViewer.Video(
+                    item.displayName,
+                    Uri.parse(item.localUri),
+                    isTeleVaultStream = false
+                )
+                return
+            }
+            if (item.cloudBackupId.isNotBlank()) {
+                viewModelScope.launch {
+                    val entry = vaultDao.getById(item.cloudBackupId)
+                    if (entry == null) {
+                        _uiNotice.value = "Cloud video metadata missing — pull to refresh"
+                        return@launch
+                    }
+                    val pw = resolveSavedVaultPassword()
+                    if (pw.isNotBlank()) openCloudVaultEntryWithPassword(entry, pw)
+                    else onNeedPassword(entry)
                 }
-                val idx = photoList.indexOfFirst { it.key == item.mediaKey }.coerceAtLeast(0)
-                _activeMediaViewer.value = ActiveMediaViewer.PhotoGallery(photoList, idx)
             }
             return
         }
-        // Cloud-only media item — resolve CloudVaultEntryEntity and stream directly!
-        if (item.cloudBackupId.isNotBlank()) {
-            viewModelScope.launch {
-                val entry = vaultDao.getById(item.cloudBackupId)
-                if (entry == null) {
-                    _uiNotice.value = "Cloud entry metadata missing — pull to refresh"
-                    return@launch
+
+        // Google Photos-style progressive preview: ALWAYS open PhotoViewerDialog immediately
+        // with cached low-res thumbnail + sibling swipe, and seamlessly upgrade cloud-only
+        // photos to Ultra HD Original in the background!
+        val photoList = currentList.filter { !it.isVideo }.map {
+            PhotoViewerItem(
+                key = it.mediaKey,
+                title = it.displayName,
+                localUri = it.localUri,
+                thumbnailPath = it.thumbnailPath,
+                cloudBackupId = it.cloudBackupId,
+                sizeBytes = it.sizeBytes,
+                dateTakenMillis = it.dateTakenMillis,
+                isFavorite = it.isFavorite,
+                isCloudOnly = it.localUri.isBlank() || it.syncState == MediaSyncState.CLOUD_ONLY
+            )
+        }
+        val idx = photoList.indexOfFirst { it.key == item.mediaKey }.coerceAtLeast(0)
+        val safeItems = if (photoList.isNotEmpty()) {
+            photoList
+        } else {
+            listOf(
+                PhotoViewerItem(
+                    key = item.mediaKey,
+                    title = item.displayName,
+                    localUri = item.localUri,
+                    thumbnailPath = item.thumbnailPath,
+                    cloudBackupId = item.cloudBackupId,
+                    sizeBytes = item.sizeBytes,
+                    dateTakenMillis = item.dateTakenMillis,
+                    isFavorite = item.isFavorite,
+                    isCloudOnly = item.localUri.isBlank()
+                )
+            )
+        }
+        _activeMediaViewer.value = ActiveMediaViewer.PhotoGallery(safeItems, idx)
+    }
+
+    fun resolveCloudOriginalPhotoToCache(
+        cloudBackupId: String,
+        onLoaded: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (cloudBackupId.isBlank()) {
+            onError("Missing cloud backup reference")
+            return
+        }
+        val s = settings.value
+        val pw = resolveSavedVaultPassword()
+        if (pw.isBlank()) {
+            onError("Unlock vault password to load Ultra HD original")
+            return
+        }
+        viewModelScope.launch {
+            val entry = vaultDao.getById(cloudBackupId)
+            if (entry == null) {
+                onError("Cloud entry missing — refresh to sync")
+                return@launch
+            }
+            val offlineFile = entry.offlineLocalPath.takeIf { it.isNotBlank() }?.let(::File)
+            if (offlineFile != null && offlineFile.exists() && offlineFile.length() > 0L) {
+                onLoaded(Uri.fromFile(offlineFile).toString())
+                return@launch
+            }
+            val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
+            if (chunks.isEmpty()) {
+                onError("No cloud chunks found")
+                return@launch
+            }
+            val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
+            val res = TeleVaultStreamHelper.materializeToCacheFile(
+                context = context,
+                telegramClient = telegramClient,
+                backendUrl = backendUrl,
+                sessionToken = s.telegramSessionToken,
+                backupId = entry.backupId,
+                originalFileName = entry.originalFileName,
+                chunks = chunks,
+                password = pw.toCharArray(),
+                expectedSha256 = entry.sha256,
+                parallelStreams = s.parallelDownloadStreams,
+                maxCacheBytes = s.cacheLimitPreset.maxBytes
+            ) { _, _, _ -> }
+            res.onSuccess { file ->
+                // Cache a lightweight WebP thumbnail so future grid/preview loads are instant
+                if (entry.thumbnailLocalPath.isBlank()) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val thumb = ThumbnailHelper.generateThumbnailFromFile(
+                            context = context,
+                            cacheKey = entry.backupId,
+                            sourceFile = file,
+                            isVideo = false,
+                            maxTotalCacheBytes = s.cacheLimitPreset.maxBytes
+                        )
+                        if (thumb != null) {
+                            vaultDao.upsert(entry.copy(thumbnailLocalPath = thumb.absolutePath))
+                        }
+                    }
                 }
-                if (sessionDecryptPassword.isNotBlank()) {
-                    openCloudVaultEntryWithPassword(entry, sessionDecryptPassword)
-                } else {
-                    onNeedPassword(entry)
-                }
+                refreshStorageMetrics()
+                onLoaded(Uri.fromFile(file).toString())
+            }.onFailure { err ->
+                onError(err.message ?: "Failed to load original HD photo")
             }
         }
     }
@@ -3733,22 +3873,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     res.onSuccess { file ->
                         refreshStorageMetrics()
                         _activeMediaViewer.value = when {
-                            mime.startsWith("image/") -> ActiveMediaViewer.PhotoGallery(
-                                items = listOf(
-                                    PhotoViewerItem(
-                                        key = entry.backupId,
-                                        title = entry.originalFileName,
-                                        localUri = Uri.fromFile(file).toString(),
-                                        thumbnailPath = "",
-                                        cloudBackupId = entry.backupId,
-                                        sizeBytes = file.length(),
-                                        dateTakenMillis = entry.createdAtMillis,
-                                        isFavorite = entry.isFavorite,
-                                        isCloudOnly = !entry.isAvailableOffline
+                            mime.startsWith("image/") -> {
+                                val siblingCloudPhotos = cloudVaultEntries.value
+                                    .filter { !it.isTrashed && it.mimeType.startsWith("image/") }
+                                    .map { candidate ->
+                                        val isCurrent = candidate.backupId == entry.backupId
+                                        val offlinePath = candidate.offlineLocalPath.takeIf { it.isNotBlank() && File(it).exists() }
+                                        PhotoViewerItem(
+                                            key = candidate.backupId,
+                                            title = candidate.originalFileName,
+                                            localUri = if (isCurrent) Uri.fromFile(file).toString() else offlinePath?.let { Uri.fromFile(File(it)).toString() }.orEmpty(),
+                                            thumbnailPath = candidate.thumbnailLocalPath,
+                                            cloudBackupId = candidate.backupId,
+                                            sizeBytes = if (isCurrent) file.length() else candidate.totalPlainSizeBytes,
+                                            dateTakenMillis = candidate.createdAtMillis,
+                                            isFavorite = candidate.isFavorite,
+                                            isCloudOnly = offlinePath == null
+                                        )
+                                    }
+                                val finalItems = if (siblingCloudPhotos.any { it.key == entry.backupId }) {
+                                    siblingCloudPhotos
+                                } else {
+                                    listOf(
+                                        PhotoViewerItem(
+                                            key = entry.backupId,
+                                            title = entry.originalFileName,
+                                            localUri = Uri.fromFile(file).toString(),
+                                            thumbnailPath = entry.thumbnailLocalPath,
+                                            cloudBackupId = entry.backupId,
+                                            sizeBytes = file.length(),
+                                            dateTakenMillis = entry.createdAtMillis,
+                                            isFavorite = entry.isFavorite,
+                                            isCloudOnly = !entry.isAvailableOffline
+                                        )
                                     )
-                                ),
-                                initialIndex = 0
-                            )
+                                }
+                                val initialIdx = finalItems.indexOfFirst { it.key == entry.backupId }.coerceAtLeast(0)
+                                ActiveMediaViewer.PhotoGallery(
+                                    items = finalItems,
+                                    initialIndex = initialIdx
+                                )
+                            }
                             ext == "pdf" -> ActiveMediaViewer.Pdf(entry.originalFileName, file)
                             ext != "apk" && ArchiveInspectorHelper.isSupportedArchive(entry.originalFileName) -> {
                                 ActiveMediaViewer.Archive(entry.originalFileName, file)
@@ -3820,6 +3985,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _uiNotice.value = err.message ?: "Download & auto-merge failed"
             }
+        }
+    }
+
+    fun bulkDownloadCloudEntries(entries: List<CloudVaultEntryEntity>, password: String) {
+        val valid = entries.filter { !it.isTrashed && it.chunkManifestJson.isNotBlank() }
+        if (valid.isEmpty()) {
+            _uiNotice.value = "No backed-up cloud items selected"
+            return
+        }
+        rememberSessionDecryptPassword(password)
+        val s = settings.value
+        val backendUrl = s.telegramBackendUrl.ifBlank { DirectTelegramMtprotoManager.DIRECT_MODE_MARKER }
+        viewModelScope.launch {
+            val outDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "TeleVault"
+            ).apply { mkdirs() }
+            var savedCount = 0
+            val totalFiles = valid.size
+            valid.forEachIndexed { idx, entry ->
+                val chunks = MediaIndexSyncEngine.decodeSeekableChunks(entry.chunkManifestJson)
+                if (chunks.isEmpty()) return@forEachIndexed
+                val outFile = File(outDir, entry.originalFileName)
+                val baseProgress = idx.toFloat() / totalFiles.toFloat()
+                val fileSpan = 1f / totalFiles.toFloat()
+                _cloudProgress.value = CloudBackupProgressState(
+                    isRunning = true,
+                    backupId = entry.backupId,
+                    originalFileName = entry.originalFileName,
+                    operationLabel = "Downloading ${idx + 1}/$totalFiles",
+                    stage = CloudTransferStage.DOWNLOADING_PARTS,
+                    phaseLabel = "File ${idx + 1} of $totalFiles",
+                    completedParts = idx,
+                    totalParts = totalFiles,
+                    progressFraction = baseProgress
+                )
+                TransferNotificationHelper.showLiveProgress(
+                    context = context,
+                    state = _cloudProgress.value,
+                    isRestore = true,
+                    enabledByUser = s.backupNotificationsEnabled
+                )
+                val res = ParallelChunkDownloader.downloadDecryptAndMerge(
+                    context = context,
+                    telegramClient = telegramClient,
+                    backendUrl = backendUrl,
+                    sessionToken = s.telegramSessionToken,
+                    backupId = entry.backupId,
+                    chunks = chunks,
+                    password = password.toCharArray(),
+                    outputFile = outFile,
+                    expectedPlainSha256 = entry.sha256,
+                    parallelStreams = s.parallelDownloadStreams,
+                    maxCacheBytes = s.cacheLimitPreset.maxBytes
+                ) { done, total, statusText ->
+                    val innerFrac = if (total > 0) done.toFloat() / total.toFloat() else 0f
+                    val overall = (baseProgress + innerFrac * fileSpan).coerceIn(0f, 1f)
+                    val nextState = _cloudProgress.value.copy(
+                        isRunning = true,
+                        phaseLabel = "File ${idx + 1}/$totalFiles • $statusText",
+                        progressFraction = overall
+                    )
+                    _cloudProgress.value = nextState
+                    TransferNotificationHelper.showLiveProgress(
+                        context = context,
+                        state = nextState,
+                        isRestore = true,
+                        enabledByUser = settings.value.backupNotificationsEnabled
+                    )
+                }
+                if (res.isSuccess) {
+                    savedCount++
+                }
+            }
+            _cloudProgress.value = CloudBackupProgressState()
+            TransferNotificationHelper.cancelLive(context)
+            refreshStorageMetrics()
+            if (savedCount > 0) {
+                TransferNotificationHelper.showCompletion(
+                    context = context,
+                    title = "Download Complete",
+                    message = "Saved $savedCount of $totalFiles original file(s) to Downloads/TeleVault",
+                    enabledByUser = settings.value.backupNotificationsEnabled
+                )
+                _uiNotice.value = "Downloaded $savedCount/$totalFiles original file(s) to Downloads/TeleVault"
+            } else {
+                _uiNotice.value = "Unable to download selected files"
+            }
+        }
+    }
+
+    fun bulkDownloadGalleryItems(items: List<GalleryMediaEntity>, password: String) {
+        val ids = items.map { it.cloudBackupId }.filter { it.isNotBlank() }.toSet()
+        if (ids.isEmpty()) {
+            _uiNotice.value = "Selected photos are not backed up yet"
+            return
+        }
+        viewModelScope.launch {
+            val entries = ids.mapNotNull { vaultDao.getById(it) }
+            if (entries.isEmpty()) {
+                _uiNotice.value = "Cloud metadata missing — pull to refresh"
+                return@launch
+            }
+            bulkDownloadCloudEntries(entries, password)
         }
     }
 

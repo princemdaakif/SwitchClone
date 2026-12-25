@@ -111,6 +111,7 @@ import com.televault.aakif.data.model.PhotoAlbumFilter
 import com.televault.aakif.ui.MainViewModel
 import com.televault.aakif.ui.components.GlobalFloatingTransferBar
 import com.televault.aakif.ui.components.GoogleAccountPopupDialog
+import com.televault.aakif.ui.components.InAppUpdatePopupDialog
 import com.televault.aakif.ui.components.computeStorageBreakdown
 import com.televault.aakif.ui.screens.ActiveMediaViewer
 import com.televault.aakif.ui.screens.AppLockScreen
@@ -318,8 +319,13 @@ private fun TeleVaultAppRoot(
     val thumbnailCacheBytes by viewModel.thumbnailCacheBytes.collectAsStateWithLifecycle()
     val streamCacheBytes by viewModel.streamCacheBytes.collectAsStateWithLifecycle()
     val appUpdateInfo by viewModel.appUpdateInfo.collectAsStateWithLifecycle()
+    val appUpdateInstallState by viewModel.appUpdateInstallState.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val freeUpSpacePrompt by viewModel.freeUpSpacePrompt.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.autoCheckForUpdatesOnLaunch()
+    }
     val whatsappInstallations by viewModel.whatsappInstallations.collectAsStateWithLifecycle()
     val appDataTargets by viewModel.appDataTargets.collectAsStateWithLifecycle()
     val installedAppCandidates by viewModel.installedAppCandidates.collectAsStateWithLifecycle()
@@ -826,6 +832,9 @@ private fun TeleVaultAppRoot(
                         else pendingVaultPasswordAction = entry to true
                     }
                 },
+                onRequestOriginalHd = { item, onLoaded, onError ->
+                    viewModel.resolveCloudOriginalPhotoToCache(item.cloudBackupId, onLoaded, onError)
+                },
                 onDismiss = { viewModel.dismissMediaViewer() }
             )
         }
@@ -1219,6 +1228,21 @@ private fun TeleVaultAppRoot(
                         onBulkToggleFavorite = { items ->
                             items.forEach { viewModel.toggleGalleryFavorite(it.mediaKey, it.isFavorite) }
                         },
+                        onBulkDownload = { items ->
+                            val pw = viewModel.resolveSavedVaultPassword()
+                            if (pw.isNotBlank()) {
+                                viewModel.bulkDownloadGalleryItems(items, pw)
+                            } else {
+                                val firstEntry = items.firstOrNull()?.cloudBackupId?.let { id ->
+                                    cloudVaultEntries.firstOrNull { it.backupId == id }
+                                }
+                                if (firstEntry != null) {
+                                    pendingVaultPasswordAction = firstEntry to true
+                                } else {
+                                    viewModel.postNotice("Sign in & unlock vault password first")
+                                }
+                            }
+                        },
                         cloudProgress = cloudProgress
                     )
                 }
@@ -1275,6 +1299,14 @@ private fun TeleVaultAppRoot(
                         onBulkMoveCloudEntries = { list, folder -> viewModel.bulkMoveCloudVaultEntries(list, folder) },
                         onBulkMoveToLocked = { list -> viewModel.bulkMoveCloudToLocked(list) },
                         onBulkToggleFavorite = { list -> viewModel.bulkToggleCloudFavorite(list) },
+                        onBulkDownloadCloudEntries = { list ->
+                            val pw = viewModel.resolveSavedVaultPassword()
+                            if (pw.isNotBlank()) {
+                                viewModel.bulkDownloadCloudEntries(list, pw)
+                            } else if (list.isNotEmpty()) {
+                                pendingVaultPasswordAction = list.first() to true
+                            }
+                        },
                         initialSource = filesInitialSource,
                         initialCategory = filesInitialCategory,
                         initialNavNonce = filesNavNonce,
@@ -1411,6 +1443,7 @@ private fun TeleVaultAppRoot(
                         onUpdateNetworkMode = { viewModel.updateNetworkMode(it) },
                         onUpdateLowDataMode = { viewModel.updateLowDataMode(it) },
                         onCheckForUpdates = { viewModel.checkForAppUpdates() },
+                        onInstallLocalApkUri = { uri -> viewModel.installLocalUpdateApk(uri) },
                         isCheckingUpdate = isCheckingUpdate,
                         appUpdateInfo = appUpdateInfo,
                         onDismissUpdateInfo = { viewModel.clearAppUpdateInfo() },
@@ -1513,6 +1546,16 @@ private fun TeleVaultAppRoot(
             }
         }
     }
+    }
+
+    val pendingAppUpdate = appUpdateInfo
+    if (pendingAppUpdate != null) {
+        InAppUpdatePopupDialog(
+            update = pendingAppUpdate,
+            installState = appUpdateInstallState,
+            onUpdateNow = { viewModel.downloadAndInstallAppUpdate(pendingAppUpdate) },
+            onDismiss = { viewModel.clearAppUpdateInfo() }
+        )
     }
 
     val reclaimPrompt = freeUpSpacePrompt

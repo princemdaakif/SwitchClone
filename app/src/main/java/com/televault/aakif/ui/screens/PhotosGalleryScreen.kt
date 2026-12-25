@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GridView
@@ -79,6 +80,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -138,6 +140,7 @@ fun PhotosGalleryScreen(
     onRequestFreeUpSpace: (List<GalleryMediaEntity>) -> Unit,
     onBulkMoveToLocked: (List<GalleryMediaEntity>) -> Unit = {},
     onBulkToggleFavorite: (List<GalleryMediaEntity>) -> Unit = {},
+    onBulkDownload: (List<GalleryMediaEntity>) -> Unit = {},
     cloudProgress: CloudBackupProgressState = CloudBackupProgressState()
 ) {
     var columnCount by remember { mutableIntStateOf(3) }
@@ -214,17 +217,22 @@ fun PhotosGalleryScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(
+                val allPhotosSelected = filtered.isNotEmpty() && selectedMediaKeys.size == filtered.size
+                TextButton(
                     onClick = {
-                        selectedMediaKeys = if (selectedMediaKeys.size == filtered.size && filtered.isNotEmpty()) {
+                        selectedMediaKeys = if (allPhotosSelected) {
                             emptySet()
                         } else {
                             filtered.map { it.mediaKey }.toSet()
                         }
                     },
-                    modifier = Modifier.testTag("photos_select_all_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("photos_select_all_button")
                 ) {
-                    Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
+                    Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (allPhotosSelected) "Clear" else "Select All", fontWeight = FontWeight.SemiBold)
                 }
             }
         } else {
@@ -757,6 +765,37 @@ fun PhotosGalleryScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
+                        val cloudBackedSelected = selectedItems.filter { it.cloudBackupId.isNotBlank() }
+                        if (cloudBackedSelected.isNotEmpty()) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        onBulkDownload(cloudBackedSelected)
+                                        selectedMediaKeys = emptySet()
+                                    }
+                                    .heightIn(min = 52.dp)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .testTag("photos_bulk_download_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Download selected originals",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Download",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
@@ -767,21 +806,21 @@ fun PhotosGalleryScreen(
                                     selectedMediaKeys = emptySet()
                                 }
                                 .heightIn(min = 52.dp)
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
                                 .testTag("photos_bulk_lock_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Lock,
                                 contentDescription = "Move to Locked Folder",
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Move to Locked Folder",
+                                text = "Lock",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1
                             )
                         }
@@ -795,7 +834,7 @@ fun PhotosGalleryScreen(
                                     selectedMediaKeys = emptySet()
                                 }
                                 .heightIn(min = 52.dp)
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
                                 .testTag("photos_bulk_favorite_button")
                         ) {
                             Icon(

@@ -7,6 +7,7 @@ import android.content.pm.ActivityInfo
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -1380,6 +1381,7 @@ fun PhotoViewerDialog(
     initialIndex: Int,
     onToggleFavorite: (PhotoViewerItem) -> Unit,
     onDownloadCloudItem: (PhotoViewerItem) -> Unit,
+    onRequestOriginalHd: (PhotoViewerItem, onLoaded: (String) -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1393,6 +1395,35 @@ fun PhotoViewerDialog(
     var currentPageScale by remember { mutableFloatStateOf(1f) }
     var resetZoomSignal by remember { mutableIntStateOf(0) }
     val favoriteOverrides = remember { mutableStateMapOf<String, Boolean>() }
+    val resolvedOriginalUris = remember { mutableStateMapOf<String, String>() }
+    val loadingOriginalKeys = remember { mutableStateMapOf<String, Boolean>() }
+    val originalErrorKeys = remember { mutableStateMapOf<String, String>() }
+
+    fun triggerOriginalLoad(target: PhotoViewerItem, force: Boolean = false) {
+        if (target.localUri.isNotBlank() || target.cloudBackupId.isBlank()) return
+        if (!force && (resolvedOriginalUris.containsKey(target.key) || loadingOriginalKeys[target.key] == true)) return
+        loadingOriginalKeys[target.key] = true
+        originalErrorKeys.remove(target.key)
+        onRequestOriginalHd(
+            target,
+            { originalUri ->
+                resolvedOriginalUris[target.key] = originalUri
+                loadingOriginalKeys[target.key] = false
+                originalErrorKeys.remove(target.key)
+            },
+            { err ->
+                loadingOriginalKeys[target.key] = false
+                originalErrorKeys[target.key] = err
+            }
+        )
+    }
+
+    LaunchedEffect(pagerState.currentPage, items) {
+        val current = items.getOrNull(pagerState.currentPage)
+        if (current != null && current.localUri.isBlank() && current.cloudBackupId.isNotBlank()) {
+            triggerOriginalLoad(current)
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1463,11 +1494,18 @@ fun PhotoViewerDialog(
                         }
                     }
 
-                    val imageModel: Any = when {
-                        item.localUri.isNotBlank() -> Uri.parse(item.localUri)
+                    val resolvedUri = resolvedOriginalUris[item.key].orEmpty()
+                    val fullResUri = item.localUri.ifBlank { resolvedUri }
+                    val hasThumb = item.thumbnailPath.isNotBlank() && File(item.thumbnailPath).exists()
+                    val isLoadingHd = loadingOriginalKeys[item.key] == true
+
+                    val activeModel: Any = when {
+                        fullResUri.isNotBlank() -> Uri.parse(fullResUri)
+                        hasThumb -> File(item.thumbnailPath)
                         item.thumbnailPath.isNotBlank() -> File(item.thumbnailPath)
                         else -> ""
                     }
+                    val isShowingFullRes = fullResUri.isNotBlank()
 
                     Box(
                         contentAlignment = Alignment.Center,
@@ -1530,44 +1568,84 @@ fun PhotoViewerDialog(
                                 }
                             }
                     ) {
-                        SubcomposeAsyncImage(
-                            model = imageModel,
-                            contentDescription = item.title,
-                            contentScale = ContentScale.Fit,
-                            loading = {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = Color.White.copy(alpha = 0.8f),
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                }
-                            },
-                            error = {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.BrokenImage,
-                                        contentDescription = "Unable to load image",
-                                        tint = Color.White.copy(alpha = 0.55f),
-                                        modifier = Modifier.size(48.dp)
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    scaleX = scale
-                                    scaleY = scale
-                                    translationX = offset.x
-                                    translationY = offset.y
-                                }
-                        )
+                        val transformMod = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offset.x
+                                translationY = offset.y
+                            }
+
+                        // Always paint cached low-res thumbnail behind while Ultra HD original downloads/crossfades in
+                        if (hasThumb && !isShowingFullRes) {
+                            SubcomposeAsyncImage(
+                                model = File(item.thumbnailPath),
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Fit,
+                                modifier = transformMod
+                            )
+                        }
+
+                        Crossfade(
+                            targetState = if (isShowingFullRes) fullResUri else if (hasThumb) item.thumbnailPath else "",
+                            label = "photo_progressive_hd"
+                        ) { target ->
+                            val targetModel: Any = when {
+                                target.startsWith("content://") || target.startsWith("file://") -> Uri.parse(target)
+                                target.isNotBlank() -> File(target)
+                                else -> activeModel
+                            }
+                            SubcomposeAsyncImage(
+                                model = targetModel,
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Fit,
+                                loading = {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        if (hasThumb) {
+                                            SubcomposeAsyncImage(
+                                                model = File(item.thumbnailPath),
+                                                contentDescription = item.title,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            CircularProgressIndicator(
+                                                color = Color.White.copy(alpha = 0.8f),
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(36.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                error = {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.BrokenImage,
+                                            contentDescription = "Unable to load image",
+                                            tint = Color.White.copy(alpha = 0.55f),
+                                            modifier = Modifier.size(48.dp)
+                                        )
+                                    }
+                                },
+                                modifier = transformMod
+                            )
+                        }
+
+                        // Subtle center indicator only when upgrading from low-quality preview with no local thumb
+                        if (isLoadingHd && !hasThumb && !isShowingFullRes) {
+                            CircularProgressIndicator(
+                                color = Color.White.copy(alpha = 0.85f),
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
                     }
                 }
 
@@ -1649,6 +1727,65 @@ fun PhotoViewerDialog(
                                     contentDescription = if (showExifOverlay) "Hide EXIF overlay" else "Show EXIF overlay",
                                     tint = if (showExifOverlay) MaterialTheme.colorScheme.primary else Color.White
                                 )
+                            }
+                        }
+
+                        // Quality badge pill (Google Photos style: Preview -> Loading Ultra HD... -> Original HD)
+                        val curResolved = resolvedOriginalUris[current.key].orEmpty()
+                        val curHasFullRes = current.localUri.isNotBlank() || curResolved.isNotBlank()
+                        val curLoadingHd = loadingOriginalKeys[current.key] == true
+                        val curError = originalErrorKeys[current.key].orEmpty()
+                        if (current.cloudBackupId.isNotBlank() || curLoadingHd || curError.isNotBlank()) {
+                            val badgeLabel = when {
+                                curLoadingHd -> "Loading Ultra HD..."
+                                curHasFullRes -> "Original HD"
+                                curError.isNotBlank() -> "Preview • Tap for HD"
+                                else -> "Cloud Preview"
+                            }
+                            val badgeColor = when {
+                                curHasFullRes && !curLoadingHd -> Color(0xFF16A34A).copy(alpha = 0.82f)
+                                curError.isNotBlank() -> Color(0xFFDC2626).copy(alpha = 0.82f)
+                                else -> Color.Black.copy(alpha = 0.62f)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = badgeColor,
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                                modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .padding(top = 4.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !curHasFullRes && !curLoadingHd) {
+                                        triggerOriginalLoad(current, force = true)
+                                    }
+                                    .testTag("photo_quality_badge")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                ) {
+                                    if (curLoadingHd) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 1.8.dp,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (curHasFullRes) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = badgeLabel,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
 

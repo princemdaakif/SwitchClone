@@ -199,6 +199,7 @@ fun SettingsScreen(
     onUpdateNetworkMode: (NetworkPerformanceMode) -> Unit = {},
     onUpdateLowDataMode: (Boolean) -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
+    onInstallLocalApkUri: (Uri) -> Unit = {},
     isCheckingUpdate: Boolean = false,
     appUpdateInfo: AppUpdateInfo? = null,
     onDismissUpdateInfo: () -> Unit = {},
@@ -209,6 +210,13 @@ fun SettingsScreen(
     onOpenAutoBackupSchedule: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val pickUpdateApkLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onInstallLocalApkUri(uri)
+        }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     val backupAccessMode = shizukuStatus.activeMode
 
@@ -281,63 +289,7 @@ fun SettingsScreen(
             onDismiss = { showResetDialog = false }
         )
     }
-    if (appUpdateInfo != null) {
-        AlertDialog(
-            onDismissRequest = onDismissUpdateInfo,
-            icon = { Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-            title = {
-                Text(
-                    if (appUpdateInfo.hasUpdate) "Update Available (v${appUpdateInfo.latestVersion})"
-                    else "TeleVault is Up to Date"
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = if (appUpdateInfo.hasUpdate) {
-                            "Installed: v${appUpdateInfo.currentVersion} → Latest: v${appUpdateInfo.latestVersion}"
-                        } else {
-                            "You are running the latest version (v${appUpdateInfo.currentVersion})."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    if (appUpdateInfo.hasUpdate && appUpdateInfo.changelog.isNotBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text(
-                                text = appUpdateInfo.changelog.take(600),
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                if (appUpdateInfo.hasUpdate) {
-                    TextButton(
-                        onClick = {
-                            onDismissUpdateInfo()
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(appUpdateInfo.downloadUrl)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(intent)
-                            }
-                        }
-                    ) { Text("Download APK") }
-                } else {
-                    TextButton(onClick = onDismissUpdateInfo) { Text("OK") }
-                }
-            },
-            dismissButton = if (appUpdateInfo.hasUpdate) {
-                { TextButton(onClick = onDismissUpdateInfo) { Text("Later") } }
-            } else null
-        )
-    }
+    // Root InAppUpdatePopupDialog in MainActivity handles update display & silent in-place installation.
 
     // M3 Bottom-Sheet Pickers (instant opening)
     when (activeSheet) {
@@ -1173,12 +1125,22 @@ fun SettingsScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("Check for Updates", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                                         Text(
-                                            text = if (isCheckingUpdate) "Checking latest release..." else "Inspect GitHub releases for new versions",
+                                            text = if (isCheckingUpdate) "Checking latest release..." else "Auto-checks on launch & installs in-place",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
+                                M3SettingsDivider()
+                                M3SettingsRow(
+                                    icon = Icons.Rounded.Download,
+                                    iconTint = MaterialTheme.colorScheme.primary,
+                                    title = "Install Update APK (In-Place)",
+                                    subtitle = "Pick a newer TeleVault APK to update without uninstalling",
+                                    onClick = { pickUpdateApkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+                                    showChevron = true,
+                                    modifier = Modifier.testTag("settings_install_local_apk_button")
+                                )
                                 M3SettingsDivider()
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,

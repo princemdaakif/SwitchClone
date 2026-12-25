@@ -180,6 +180,7 @@ fun FilesManagerScreen(
     },
     onBulkMoveToLocked: (List<CloudVaultEntryEntity>) -> Unit = { list -> list.forEach(onMoveToLocked) },
     onBulkToggleFavorite: (List<CloudVaultEntryEntity>) -> Unit = { list -> list.forEach(onToggleCloudFavorite) },
+    onBulkDownloadCloudEntries: (List<CloudVaultEntryEntity>) -> Unit = { list -> list.firstOrNull()?.let(onDownloadCloudEntry) },
     initialSource: FileManagerSource? = null,
     initialCategory: FileCategoryFilter? = null,
     initialNavNonce: Int = 0,
@@ -475,7 +476,13 @@ fun FilesManagerScreen(
                         ) {
                             Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("All", fontWeight = FontWeight.SemiBold)
+                            val allSelected = if (activeSource == FileManagerSource.CLOUD) {
+                                filteredCloudEntries.isNotEmpty() && selectedCloudIds.size == filteredCloudEntries.size
+                            } else {
+                                val fileCount = filteredLocalItems.count { !it.isDirectory }
+                                fileCount > 0 && selectedLocalPaths.size == fileCount
+                            }
+                            Text(if (allSelected) "Clear" else "Select All", fontWeight = FontWeight.SemiBold)
                         }
                         if (activeSource == FileManagerSource.CLOUD && selectedCloudIds.size == 1) {
                             val single = filteredCloudEntries.firstOrNull { it.backupId in selectedCloudIds }
@@ -1052,6 +1059,15 @@ fun FilesManagerScreen(
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     if (activeSource == FileManagerSource.CLOUD) {
+                        BulkActionPill(
+                            icon = Icons.Rounded.Download,
+                            label = "Download",
+                            onClick = {
+                                onBulkDownloadCloudEntries(selectedCloudEntries)
+                                selectedCloudIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("bulk_download_button")
+                        )
                         BulkActionPill(
                             icon = Icons.AutoMirrored.Rounded.DriveFileMove,
                             label = "Move",
