@@ -4,6 +4,7 @@ import com.televault.aakif.backup.FloodWaitHelper
 import com.televault.aakif.backup.MediaIndexSyncEngine
 import com.televault.aakif.backup.SeekableChunkCrypto
 import com.televault.aakif.backup.SeekableChunkDescriptor
+import com.televault.aakif.backup.computeSlidingPrefetchWindow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -42,5 +43,25 @@ class SeekableStreamingTest {
         assertEquals("image/webp", MediaIndexSyncEngine.guessMimeType("photo.webp"))
         assertEquals("application/pdf", MediaIndexSyncEngine.guessMimeType("report.pdf"))
         assertEquals("application/vnd.android.package-archive", MediaIndexSyncEngine.guessMimeType("app.apk"))
+    }
+
+    @Test
+    fun slidingPrefetchWindow_warmsTailOnStartAndAdaptsToSeekDirection() {
+        assertEquals(
+            emptyList<Int>(),
+            computeSlidingPrefetchWindow(currentChunkIndex = 0, totalChunks = 1, seekingBackward = false)
+        )
+        assertEquals(
+            listOf(1, 2, 3, 7),
+            computeSlidingPrefetchWindow(currentChunkIndex = 0, totalChunks = 8, seekingBackward = false)
+        )
+        assertEquals(
+            listOf(4, 5, 6, 2),
+            computeSlidingPrefetchWindow(currentChunkIndex = 3, totalChunks = 8, seekingBackward = false)
+        )
+        assertEquals(
+            listOf(4, 3, 6),
+            computeSlidingPrefetchWindow(currentChunkIndex = 5, totalChunks = 8, seekingBackward = true)
+        )
     }
 }

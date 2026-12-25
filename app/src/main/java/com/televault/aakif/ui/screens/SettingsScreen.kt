@@ -117,6 +117,8 @@ import com.televault.aakif.ui.components.TactilePillChip
 import com.televault.aakif.ui.components.TactileStatusTag
 import com.televault.aakif.ui.theme.BrandBlue
 import com.televault.aakif.ui.theme.BrandSky
+import com.televault.aakif.ui.components.StorageBreakdown
+import com.televault.aakif.ui.components.StorageBreakdownChart
 import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.BuildConfig
@@ -178,7 +180,9 @@ fun SettingsScreen(
     onDismissUpdateInfo: () -> Unit = {},
     onSaveVaultRecoveryKey: (secret: String, recoveryType: String) -> Unit = { _, _ -> },
     onExportMasterIndex: (secret: String) -> Unit = {},
-    onRestoreMasterIndex: (secret: String) -> Unit = {}
+    onRestoreMasterIndex: (secret: String) -> Unit = {},
+    storageBreakdown: StorageBreakdown = StorageBreakdown(backupsBytes = localBackupBytes),
+    onOpenAutoBackupSchedule: () -> Unit = {}
 ) {
     val backupAccessMode = shizukuStatus.activeMode
     val context = LocalContext.current
@@ -608,6 +612,13 @@ fun SettingsScreen(
 
                                 HorizontalDivider()
 
+                                StorageBreakdownChart(
+                                    breakdown = storageBreakdown,
+                                    animationsEnabled = settings.animationsEnabled
+                                )
+
+                                HorizontalDivider()
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -735,20 +746,19 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Auto Cloud Schedule: ${settings.cloudScheduleMode.label}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                val scheduleSummary = if (settings.cloudScheduleMode == BackupScheduleMode.OFF) {
+                                    "Manual Only • Tap to set daily time"
+                                } else {
+                                    "${settings.cloudScheduleMode.label} around ${formatScheduleTime(settings.cloudScheduleHour, settings.cloudScheduleMinute)}"
                                 }
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(BackupScheduleMode.entries) { mode ->
-                                        TactilePillChip(
-                                            text = mode.label,
-                                            selected = settings.cloudScheduleMode == mode,
-                                            onClick = { onUpdateCloudSchedule(mode) }
-                                        )
-                                    }
-                                }
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.Schedule,
+                                    title = "Auto-Backup Schedule",
+                                    subtitle = scheduleSummary,
+                                    trailingBadge = if (settings.cloudScheduleMode == BackupScheduleMode.OFF) "Set" else "Edit",
+                                    onClick = onOpenAutoBackupSchedule,
+                                    modifier = Modifier.testTag("settings_open_auto_backup_schedule")
+                                )
 
                                 SettingsToggleRow(
                                     icon = Icons.Rounded.Wifi,
@@ -850,7 +860,7 @@ fun SettingsScreen(
                                 SettingsToggleRow(
                                     icon = Icons.Rounded.Fingerprint,
                                     title = "Biometric Unlock",
-                                    subtitle = "Allow fingerprint or face unlock alongside PIN",
+                                    subtitle = "Always protects Secure Locked Folder; optional for App Lock",
                                     checked = settings.appLockBiometricPreferred,
                                     onCheckedChange = onUpdateBiometricPreferred
                                 )

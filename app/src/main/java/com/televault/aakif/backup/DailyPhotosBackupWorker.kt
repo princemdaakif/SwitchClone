@@ -143,7 +143,9 @@ class DailyPhotosBackupWorker(
             schedule: PhotoBackupSchedule,
             wifiOnly: Boolean,
             chargingOnly: Boolean,
-            batteryNotLow: Boolean
+            batteryNotLow: Boolean,
+            targetHour: Int = 2,
+            targetMinute: Int = 0
         ) {
             val wm = WorkManager.getInstance(context)
             if (schedule == PhotoBackupSchedule.OFF) {
@@ -157,7 +159,9 @@ class DailyPhotosBackupWorker(
                 .build()
 
             val intervalHours = schedule.intervalHours.coerceAtLeast(1L)
+            val initialDelayMs = TelegramBackupWorker.computeInitialDelayMillis(targetHour, targetMinute)
             val request = PeriodicWorkRequestBuilder<DailyPhotosBackupWorker>(intervalHours, TimeUnit.HOURS)
+                .setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
                 .build()

@@ -180,6 +180,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val lockedGalleryItems: StateFlow<List<GalleryMediaEntity>> = galleryDao.observeLocked()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    data class FreeUpSpacePrompt(
+        val items: List<GalleryMediaEntity>,
+        val totalBytes: Long
+    )
+
+    private val _freeUpSpacePrompt = MutableStateFlow<FreeUpSpacePrompt?>(null)
+    val freeUpSpacePrompt: StateFlow<FreeUpSpacePrompt?> = _freeUpSpacePrompt.asStateFlow()
+
+    fun dismissFreeUpSpacePrompt() { _freeUpSpacePrompt.value = null }
+
+    private suspend fun checkAndOfferFreeUpSpace() {
+        val verified = withContext(Dispatchers.IO) {
+            galleryDao.getVerifiedBackedUpLocalItems()
+        }
+        val total = verified.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        if (verified.isNotEmpty() && total > 0L) {
+            _freeUpSpacePrompt.value = FreeUpSpacePrompt(items = verified, totalBytes = total)
+        }
+    }
+
     val trashedCloudEntries: StateFlow<List<CloudVaultEntryEntity>> = vaultDao.observeTrashed()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -466,8 +486,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateCloudSchedule(mode: BackupScheduleMode) {
         viewModelScope.launch {
+            val s = settings.value
             settingsRepo.setCloudSchedule(mode)
-            TelegramBackupWorker.schedule(context, mode, settings.value.cloudWifiOnly)
+            TelegramBackupWorker.schedule(
+                context = context,
+                mode = mode,
+                wifiOnly = s.cloudWifiOnly,
+                targetHour = s.cloudScheduleHour,
+                targetMinute = s.cloudScheduleMinute,
+                chargingOnly = s.cloudChargingOnly,
+                batteryNotLow = s.cloudBatteryNotLow
+            )
             _uiNotice.value = if (mode == BackupScheduleMode.OFF) {
                 "Auto backup schedule turned off"
             } else {
@@ -476,11 +505,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveCloudScheduleConfig(
+        mode: BackupScheduleMode,
+        hour: Int,
+        minute: Int,
+        wifiOnly: Boolean,
+        chargingOnly: Boolean,
+        batteryNotLow: Boolean,
+        syncPhotosSameTime: Boolean
+    ) {
+        viewModelScope.launch {
+            settingsRepo.setCloudScheduleConfig(
+                mode = mode,
+                hour = hour,
+                minute = minute,
+                wifiOnly = wifiOnly,
+                chargingOnly = chargingOnly,
+                batteryNotLow = batteryNotLow
+            )
+            TelegramBackupWorker.schedule(
+                context = context,
+                mode = mode,
+                wifiOnly = wifiOnly,
+                targetHour = hour,
+                targetMinute = minute,
+                chargingOnly = chargingOnly,
+                batteryNotLow = batteryNotLow
+            )
+            if (syncPhotosSameTime) {
+                val mappedPhotoSchedule = when (mode) {
+                    BackupScheduleMode.OFF -> PhotoBackupSchedule.OFF
+                    BackupScheduleMode.EVERY_12_HOURS -> PhotoBackupSchedule.EVERY_6_HOURS
+                    BackupScheduleMode.DAILY,
+                    BackupScheduleMode.EVERY_3_DAYS,
+                    BackupScheduleMode.WEEKLY -> PhotoBackupSchedule.DAILY
+                }
+                settingsRepo.setPhotoBackupSchedule(mappedPhotoSchedule)
+                DailyPhotosBackupWorker.schedule(
+                    context = context,
+                    schedule = mappedPhotoSchedule,
+                    wifiOnly = wifiOnly,
+                    chargingOnly = chargingOnly,
+                    batteryNotLow = batteryNotLow,
+                    targetHour = hour,
+                    targetMinute = minute
+                )
+            }
+            val displayHour = if (hour % 12 == 0) 12 else hour % 12
+            val amPm = if (hour < 12) "AM" else "PM"
+            val formattedTime = "%d:%02d %s".format(displayHour, minute, amPm)
+            _uiNotice.value = if (mode == BackupScheduleMode.OFF) {
+                "Automatic backups paused"
+            } else {
+                "Scheduled ${mode.label.lowercase()} around $formattedTime"
+            }
+        }
+    }
+
     fun updateCloudWifiOnly(wifiOnly: Boolean) {
         viewModelScope.launch {
+            val s = settings.value
             settingsRepo.setCloudWifiOnly(wifiOnly)
-            if (settings.value.cloudScheduleMode != BackupScheduleMode.OFF) {
-                TelegramBackupWorker.schedule(context, settings.value.cloudScheduleMode, wifiOnly)
+            if (s.cloudScheduleMode != BackupScheduleMode.OFF) {
+                TelegramBackupWorker.schedule(
+                    context = context,
+                    mode = s.cloudScheduleMode,
+                    wifiOnly = wifiOnly,
+                    targetHour = s.cloudScheduleHour,
+                    targetMinute = s.cloudScheduleMinute,
+                    chargingOnly = s.cloudChargingOnly,
+                    batteryNotLow = s.cloudBatteryNotLow
+                )
             }
         }
     }
@@ -1012,6 +1107,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 TeleVaultStatusWidget.refreshAll(context, System.currentTimeMillis(), true)
                 refreshRemoteBackups()
                 refreshCleanerScan()
+                checkAndOfferFreeUpSpace()
             }.onFailure { err ->
                 _cloudProgress.value = _cloudProgress.value.copy(
                     isRunning = false,
@@ -1040,6 +1136,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cloudRestoreManager.isPausedFlag.set(false)
         _cloudProgress.value = CloudBackupProgressState()
         _uiNotice.value = "Cloud operation cancelled"
+    }
+
+    fun retryBackupQueue() {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) {
+            _uiNotice.value = "Connect Telegram first to retry queued backups"
+            return
+        }
+        TelegramBackupWorker.enqueueImmediate(context, s.cloudWifiOnly)
+        _uiNotice.value = "Retrying queued backup..."
+    }
+
+    fun retryBackupRun(run: CloudBackupRunEntity) {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) {
+            _uiNotice.value = "Connect Telegram first to resume ${run.originalFileName.ifBlank { "backup" }}"
+            return
+        }
+        TelegramBackupWorker.enqueueImmediate(context, s.cloudWifiOnly)
+        _uiNotice.value = "Resuming ${run.originalFileName.ifBlank { "backup" }}..."
+    }
+
+    fun dismissBackupRun(run: CloudBackupRunEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            cloudDao.deleteBackupRun(run.backupId)
+            cloudDao.deletePartsForBackup(run.backupId)
+        }
+        _uiNotice.value = "Removed from backup queue"
     }
 
     fun refreshRemoteBackups() {
@@ -1220,7 +1344,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 schedule = schedule,
                 wifiOnly = s.photoBackupWifiOnly,
                 chargingOnly = s.photoBackupChargingOnly,
-                batteryNotLow = s.photoBackupBatteryNotLow
+                batteryNotLow = s.photoBackupBatteryNotLow,
+                targetHour = s.cloudScheduleHour,
+                targetMinute = s.cloudScheduleMinute
             )
             _uiNotice.value = if (schedule == PhotoBackupSchedule.OFF) "Daily photo auto-backup turned off"
             else "Photo auto-backup scheduled: ${schedule.label}"
@@ -1231,7 +1357,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.setPhotoBackupWifiOnly(enabled)
             val s = settings.value
-            DailyPhotosBackupWorker.schedule(context, s.photoBackupSchedule, enabled, s.photoBackupChargingOnly, s.photoBackupBatteryNotLow)
+            DailyPhotosBackupWorker.schedule(
+                context, s.photoBackupSchedule, enabled, s.photoBackupChargingOnly, s.photoBackupBatteryNotLow,
+                s.cloudScheduleHour, s.cloudScheduleMinute
+            )
         }
     }
 
@@ -1239,7 +1368,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.setPhotoBackupChargingOnly(enabled)
             val s = settings.value
-            DailyPhotosBackupWorker.schedule(context, s.photoBackupSchedule, s.photoBackupWifiOnly, enabled, s.photoBackupBatteryNotLow)
+            DailyPhotosBackupWorker.schedule(
+                context, s.photoBackupSchedule, s.photoBackupWifiOnly, enabled, s.photoBackupBatteryNotLow,
+                s.cloudScheduleHour, s.cloudScheduleMinute
+            )
         }
     }
 
@@ -1247,7 +1379,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.setPhotoBackupBatteryNotLow(enabled)
             val s = settings.value
-            DailyPhotosBackupWorker.schedule(context, s.photoBackupSchedule, s.photoBackupWifiOnly, s.photoBackupChargingOnly, enabled)
+            DailyPhotosBackupWorker.schedule(
+                context, s.photoBackupSchedule, s.photoBackupWifiOnly, s.photoBackupChargingOnly, enabled,
+                s.cloudScheduleHour, s.cloudScheduleMinute
+            )
         }
     }
 
@@ -1317,6 +1452,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val next = !entry.isLocked
             vaultDao.setLocked(entry.backupId, next)
             _uiNotice.value = if (next) "Moved to Locked Folder" else "Removed from Locked Folder"
+        }
+    }
+
+    fun bulkMoveCloudVaultEntries(entries: List<CloudVaultEntryEntity>, folderPath: String) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            entries.forEach { vaultDao.moveToFolder(it.backupId, folderPath) }
+            _uiNotice.value = "Moved ${entries.size} item(s) to $folderPath"
+        }
+    }
+
+    fun bulkMoveCloudToLocked(entries: List<CloudVaultEntryEntity>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            entries.forEach { vaultDao.setLocked(it.backupId, true) }
+            _uiNotice.value = "Moved ${entries.size} item(s) to Secure Locked Folder"
+        }
+    }
+
+    fun bulkToggleCloudFavorite(entries: List<CloudVaultEntryEntity>) {
+        if (entries.isEmpty()) return
+        val targetFav = entries.any { !it.isFavorite }
+        viewModelScope.launch(Dispatchers.IO) {
+            entries.forEach { vaultDao.setFavorite(it.backupId, targetFav) }
+            _uiNotice.value = if (targetFav) "Starred ${entries.size} item(s)" else "Removed stars from ${entries.size} item(s)"
         }
     }
 

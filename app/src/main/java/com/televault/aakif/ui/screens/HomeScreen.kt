@@ -29,16 +29,23 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,11 +57,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.televault.aakif.backup.CloudBackupProgressState
+import com.televault.aakif.data.local.CloudBackupRunEntity
 import com.televault.aakif.data.local.CloudVaultEntryEntity
 import com.televault.aakif.data.local.GalleryMediaEntity
 import com.televault.aakif.data.model.PhotoBackupSchedule
+import com.televault.aakif.ui.components.BackupQueueBottomSheet
 import com.televault.aakif.ui.components.CloudLiveProgressBanner
 import com.televault.aakif.ui.components.GoogleSearchAvatarTopBar
+import com.televault.aakif.ui.theme.AmberBadge
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
 import java.io.File
@@ -82,7 +92,11 @@ fun HomeScreen(
     recentPhotos: List<GalleryMediaEntity> = emptyList(),
     recentFiles: List<CloudVaultEntryEntity> = emptyList(),
     cloudProgress: CloudBackupProgressState,
+    backupRuns: List<CloudBackupRunEntity> = emptyList(),
     onBackUpNowClick: () -> Unit,
+    onRetryQueueClick: () -> Unit = {},
+    onRetryRunClick: (CloudBackupRunEntity) -> Unit = {},
+    onDismissRunClick: (CloudBackupRunEntity) -> Unit = {},
     onOpenPhotosClick: () -> Unit,
     onOpenFilesClick: () -> Unit,
     onOpenPhotoItem: (GalleryMediaEntity) -> Unit = {},
@@ -91,6 +105,12 @@ fun HomeScreen(
     onTogglePauseCloud: () -> Unit,
     onCancelCloud: () -> Unit
 ) {
+    var showBackupQueueSheet by remember { mutableStateOf(false) }
+
+    val attentionRuns = remember(backupRuns) {
+        backupRuns.filter { it.status == "FAILED" || it.status == "PAUSED" || it.status == "IN_PROGRESS" }
+    }
+
     val lastBackupText = remember(lastBackupTimestampMillis) {
         if (lastBackupTimestampMillis > 0L) {
             SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(lastBackupTimestampMillis))
@@ -132,12 +152,20 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                // Clean Google-Style Status Card (Zero jargon)
+                // Single minimal Google-Style Smart Status Card (Zero jargon)
                 item(key = "home_status_card", contentType = "status_card") {
+                    val hasAttention = telegramLinked && !cloudProgress.isRunning && attentionRuns.isNotEmpty()
+                    val statusTint = when {
+                        hasAttention -> AmberBadge
+                        telegramLinked && lastBackupTimestampMillis > 0L -> MintSuccess
+                        else -> MaterialTheme.colorScheme.primary
+                    }
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_status_card")
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -153,14 +181,21 @@ fun HomeScreen(
                                         .size(48.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (telegramLinked && lastBackupTimestampMillis > 0L) MintSuccess.copy(alpha = 0.16f)
-                                            else MaterialTheme.colorScheme.primaryContainer
+                                            when {
+                                                hasAttention -> AmberBadge.copy(alpha = 0.16f)
+                                                telegramLinked && lastBackupTimestampMillis > 0L -> MintSuccess.copy(alpha = 0.16f)
+                                                else -> MaterialTheme.colorScheme.primaryContainer
+                                            }
                                         )
                                 ) {
                                     Icon(
-                                        imageVector = if (telegramLinked) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                        imageVector = when {
+                                            !telegramLinked -> Icons.Rounded.CloudOff
+                                            hasAttention -> Icons.Rounded.ErrorOutline
+                                            else -> Icons.Rounded.CloudDone
+                                        },
                                         contentDescription = null,
-                                        tint = if (telegramLinked && lastBackupTimestampMillis > 0L) MintSuccess else MaterialTheme.colorScheme.primary,
+                                        tint = statusTint,
                                         modifier = Modifier.size(26.dp)
                                     )
                                 }
@@ -170,6 +205,11 @@ fun HomeScreen(
                                         text = when {
                                             !telegramLinked -> "Connect Telegram"
                                             cloudProgress.isRunning -> cloudProgress.operationLabel.ifBlank { "Uploading..." }
+                                            hasAttention -> {
+                                                val count = attentionRuns.size
+                                                if (count == 1) "1 backup paused or failed"
+                                                else "$count backups paused or failed"
+                                            }
                                             lastBackupTimestampMillis > 0L -> "All backed up"
                                             else -> "Ready to back up"
                                         },
@@ -179,7 +219,14 @@ fun HomeScreen(
                                     Text(
                                         text = when {
                                             !telegramLinked -> "Unlimited cloud storage, private to you"
-                                            cloudProgress.isRunning -> "${(cloudProgress.progressFraction * 100f).toInt()}% • Encrypted & Private"
+                                            cloudProgress.isRunning -> buildString {
+                                                append("${(cloudProgress.progressFraction * 100f).toInt()}%")
+                                                if (cloudProgress.etaSeconds > 0L) {
+                                                    append(" • ETA ${Formatters.formatEta(cloudProgress.etaSeconds)}")
+                                                }
+                                                append(" • Encrypted & Private")
+                                            }
+                                            hasAttention -> "Tap Retry to resume where it stopped"
                                             lastBackupTimestampMillis > 0L -> buildString {
                                                 append(lastBackupText)
                                                 append(" • Encrypted & Private")
@@ -194,6 +241,14 @@ fun HomeScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                                if (telegramLinked && backupRuns.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = { showBackupQueueSheet = true },
+                                        modifier = Modifier.testTag("home_queue_button")
+                                    ) {
+                                        Text("Queue", fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
 
@@ -221,23 +276,45 @@ fun HomeScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    Button(
-                                        onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .testTag("home_backup_now_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (telegramLinked) Icons.Rounded.CloudUpload else Icons.Rounded.CloudDone,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = if (telegramLinked) "Back Up Now" else "Sign In",
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                    if (hasAttention) {
+                                        Button(
+                                            onClick = onRetryQueueClick,
+                                            shape = RoundedCornerShape(999.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = AmberBadge,
+                                                contentColor = Color.Black
+                                            ),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("home_retry_queue_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(text = "Retry", fontWeight = FontWeight.Bold)
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("home_backup_now_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (telegramLinked) Icons.Rounded.CloudUpload else Icons.Rounded.CloudDone,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = if (telegramLinked) "Back Up Now" else "Sign In",
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -424,5 +501,24 @@ fun HomeScreen(
                 item(key = "home_spacer") { Spacer(Modifier.height(12.dp)) }
             }
         }
+    }
+
+    if (showBackupQueueSheet) {
+        BackupQueueBottomSheet(
+            cloudProgress = cloudProgress,
+            backupRuns = backupRuns,
+            onTogglePause = onTogglePauseCloud,
+            onCancelActive = onCancelCloud,
+            onRetryAll = {
+                onRetryQueueClick()
+                showBackupQueueSheet = false
+            },
+            onRetryRun = { run ->
+                onRetryRunClick(run)
+                showBackupQueueSheet = false
+            },
+            onDismissRun = onDismissRunClick,
+            onDismiss = { showBackupQueueSheet = false }
+        )
     }
 }

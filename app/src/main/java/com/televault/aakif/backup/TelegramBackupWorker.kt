@@ -25,6 +25,7 @@ import com.televault.aakif.R
 import com.televault.aakif.data.local.SettingsRepository
 import com.televault.aakif.util.Formatters
 import kotlinx.coroutines.flow.first
+import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 class TelegramBackupWorker(
@@ -175,7 +176,31 @@ class TelegramBackupWorker(
         private const val CHANNEL_ID = "televault_cloud_backup"
         private const val NOTIF_ID = 4409
 
-        fun schedule(context: Context, mode: BackupScheduleMode, wifiOnly: Boolean) {
+        fun computeInitialDelayMillis(targetHour: Int, targetMinute: Int = 0): Long {
+            val safeHour = targetHour.coerceIn(0, 23)
+            val safeMinute = targetMinute.coerceIn(0, 59)
+            val now = Calendar.getInstance()
+            val next = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, safeHour)
+                set(Calendar.MINUTE, safeMinute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            if (!next.after(now)) {
+                next.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            return (next.timeInMillis - now.timeInMillis).coerceAtLeast(60_000L)
+        }
+
+        fun schedule(
+            context: Context,
+            mode: BackupScheduleMode,
+            wifiOnly: Boolean,
+            targetHour: Int = 2,
+            targetMinute: Int = 0,
+            chargingOnly: Boolean = false,
+            batteryNotLow: Boolean = true
+        ) {
             val wm = WorkManager.getInstance(context)
             if (mode == BackupScheduleMode.OFF || mode.intervalHours <= 0L) {
                 wm.cancelUniqueWork(PERIODIC_WORK_NAME)
@@ -183,10 +208,13 @@ class TelegramBackupWorker(
             }
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
-                .setRequiresBatteryNotLow(true)
+                .setRequiresCharging(chargingOnly)
+                .setRequiresBatteryNotLow(batteryNotLow)
                 .build()
 
+            val initialDelayMs = computeInitialDelayMillis(targetHour, targetMinute)
             val request = PeriodicWorkRequestBuilder<TelegramBackupWorker>(mode.intervalHours, TimeUnit.HOURS)
+                .setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
                 .build()

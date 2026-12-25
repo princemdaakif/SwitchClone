@@ -270,6 +270,7 @@ data class TelegramMtprotoAuthUiState(
 
 enum class BackupScheduleMode(val label: String, val intervalHours: Long) {
     OFF("Manual Only", 0L),
+    EVERY_12_HOURS("Every 12 Hours", 12L),
     DAILY("Daily", 24L),
     EVERY_3_DAYS("Every 3 Days", 72L),
     WEEKLY("Weekly", 168L)

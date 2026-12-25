@@ -1,7 +1,18 @@
 package com.televault.aakif.ui.screens
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -55,6 +66,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,6 +77,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -113,34 +126,11 @@ fun PhotosGalleryScreen(
     val gridState = rememberLazyGridState()
 
     val filtered = remember(mediaItems, albumFilter) {
-        when (albumFilter) {
-            PhotoAlbumFilter.ALL -> mediaItems
-            PhotoAlbumFilter.CAMERA -> mediaItems.filter { it.bucketName.contains("camera", ignoreCase = true) }
-            PhotoAlbumFilter.VIDEOS -> mediaItems.filter { it.isVideo }
-            PhotoAlbumFilter.SCREENSHOTS -> mediaItems.filter { it.bucketName.contains("screenshot", ignoreCase = true) }
-            PhotoAlbumFilter.WHATSAPP -> mediaItems.filter { it.bucketName.contains("whatsapp", ignoreCase = true) }
-            PhotoAlbumFilter.FAVORITES -> mediaItems.filter { it.isFavorite }
-            PhotoAlbumFilter.CLOUD_ONLY -> mediaItems.filter { it.syncState == MediaSyncState.CLOUD_ONLY }
-        }
+        filterMediaForAlbum(mediaItems, albumFilter)
     }
 
     val timelineSlots = remember(filtered) {
-        val fmt = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
-        val todayFmt = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
-        val todayKey = todayFmt.format(Date())
-        val grouped = filtered.groupBy { entity ->
-            val ts = entity.dateTakenMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
-            if (todayFmt.format(Date(ts)) == todayKey) "Today" else fmt.format(Date(ts))
-        }
-        val slots = ArrayList<TimelineSlot>(filtered.size + grouped.size)
-        var runningIndex = 0
-        for ((header, items) in grouped) {
-            slots += TimelineSlot.Header(header, items.size)
-            for (item in items) {
-                slots += TimelineSlot.MediaTile(item, runningIndex++)
-            }
-        }
-        slots
+        buildTimelineSlots(filtered)
     }
 
     val backedUpLocalItems = remember(mediaItems) {
@@ -276,62 +266,84 @@ fun PhotosGalleryScreen(
                     }
                 }
         ) {
-            if (filtered.isEmpty()) {
-                if (isSyncing) {
-                    PhotosGridShimmerSkeleton(columns = columnCount)
-                } else {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhotoLibrary,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.size(56.dp)
-                            )
-                            Text(
-                                text = "No photos or videos here",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Grant media access or connect Telegram Saved Messages to view local and cloud memories together.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(onClick = onRefreshGallery) {
-                                Text("Scan Timeline")
+            AnimatedContent(
+                targetState = albumFilter,
+                transitionSpec = {
+                    if (settings.animationsEnabled) {
+                        val easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                        (fadeIn(tween(220, easing = easing)) +
+                            scaleIn(initialScale = 0.94f, animationSpec = tween(240, easing = easing))) togetherWith
+                            (fadeOut(tween(130, easing = easing)) +
+                                scaleOut(targetScale = 0.97f, animationSpec = tween(140, easing = easing)))
+                    } else {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    }
+                },
+                label = "album_filter_transition",
+                modifier = Modifier.fillMaxSize()
+            ) { targetAlbum ->
+                val activeFiltered = remember(mediaItems, targetAlbum) {
+                    filterMediaForAlbum(mediaItems, targetAlbum)
+                }
+                val activeSlots = remember(activeFiltered) {
+                    buildTimelineSlots(activeFiltered)
+                }
+                if (activeFiltered.isEmpty()) {
+                    if (isSyncing) {
+                        PhotosGridShimmerSkeleton(columns = columnCount)
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(56.dp)
+                                )
+                                Text(
+                                    text = "No photos or videos here",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Grant media access or connect Telegram Saved Messages to view local and cloud memories together.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(onClick = onRefreshGallery) {
+                                    Text("Scan Timeline")
+                                }
                             }
                         }
                     }
-                }
-            } else {
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Fixed(columnCount),
-                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(
-                        items = timelineSlots,
-                        key = { slot ->
-                            when (slot) {
-                                is TimelineSlot.Header -> "hdr_${slot.label}"
-                                is TimelineSlot.MediaTile -> slot.entity.mediaKey
-                            }
-                        },
-                        contentType = { slot ->
-                            when (slot) {
-                                is TimelineSlot.Header -> "hdr"
-                                is TimelineSlot.MediaTile -> "tile"
-                            }
-                        },
+                } else {
+                    LazyVerticalGrid(
+                        state = if (targetAlbum == albumFilter) gridState else rememberLazyGridState(),
+                        columns = GridCells.Fixed(columnCount),
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(
+                            items = activeSlots,
+                            key = { slot ->
+                                when (slot) {
+                                    is TimelineSlot.Header -> "hdr_${slot.label}"
+                                    is TimelineSlot.MediaTile -> slot.entity.mediaKey
+                                }
+                            },
+                            contentType = { slot ->
+                                when (slot) {
+                                    is TimelineSlot.Header -> "hdr"
+                                    is TimelineSlot.MediaTile -> "tile"
+                                }
+                            },
                         span = { slot ->
                             when (slot) {
                                 is TimelineSlot.Header -> GridItemSpan(maxLineSpan)
@@ -368,12 +380,35 @@ fun PhotosGalleryScreen(
                                     entity.localUri.isNotBlank() -> Uri.parse(entity.localUri)
                                     else -> ""
                                 }
+                                val entryProgress = remember(entity.mediaKey) {
+                                    Animatable(if (settings.animationsEnabled) 0f else 1f)
+                                }
+                                LaunchedEffect(entity.mediaKey, settings.animationsEnabled) {
+                                    if (!settings.animationsEnabled) {
+                                        entryProgress.snapTo(1f)
+                                    } else if (entryProgress.value < 1f) {
+                                        entryProgress.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = tween(
+                                                durationMillis = 220,
+                                                easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                                            )
+                                        )
+                                    }
+                                }
                                 Box(
                                     modifier = Modifier
                                         .aspectRatio(1f)
+                                        .graphicsLayer {
+                                            val p = entryProgress.value
+                                            val scale = 0.86f + (0.14f * p)
+                                            scaleX = scale
+                                            scaleY = scale
+                                            alpha = p
+                                        }
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                                        .clickable { onOpenMedia(entity, filtered) }
+                                        .clickable { onOpenMedia(entity, activeFiltered) }
                                 ) {
                                     if (thumbModel != "") {
                                         AsyncImage(
@@ -467,9 +502,10 @@ fun PhotosGalleryScreen(
                         }
                     }
                 }
+            }
 
-                // Fast scroll month pill indicator
-                androidx.compose.animation.AnimatedVisibility(
+            // Fast scroll month pill indicator
+            androidx.compose.animation.AnimatedVisibility(
                     visible = gridState.isScrollInProgress && currentScrubMonth.isNotBlank(),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -653,4 +689,36 @@ private fun RuleToggleRow(
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+private fun filterMediaForAlbum(
+    mediaItems: List<GalleryMediaEntity>,
+    albumFilter: PhotoAlbumFilter
+): List<GalleryMediaEntity> = when (albumFilter) {
+    PhotoAlbumFilter.ALL -> mediaItems
+    PhotoAlbumFilter.CAMERA -> mediaItems.filter { it.bucketName.contains("camera", ignoreCase = true) }
+    PhotoAlbumFilter.VIDEOS -> mediaItems.filter { it.isVideo }
+    PhotoAlbumFilter.SCREENSHOTS -> mediaItems.filter { it.bucketName.contains("screenshot", ignoreCase = true) }
+    PhotoAlbumFilter.WHATSAPP -> mediaItems.filter { it.bucketName.contains("whatsapp", ignoreCase = true) }
+    PhotoAlbumFilter.FAVORITES -> mediaItems.filter { it.isFavorite }
+    PhotoAlbumFilter.CLOUD_ONLY -> mediaItems.filter { it.syncState == MediaSyncState.CLOUD_ONLY }
+}
+
+private fun buildTimelineSlots(filtered: List<GalleryMediaEntity>): List<TimelineSlot> {
+    val fmt = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+    val todayFmt = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+    val todayKey = todayFmt.format(Date())
+    val grouped = filtered.groupBy { entity ->
+        val ts = entity.dateTakenMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        if (todayFmt.format(Date(ts)) == todayKey) "Today" else fmt.format(Date(ts))
+    }
+    val slots = ArrayList<TimelineSlot>(filtered.size + grouped.size)
+    var runningIndex = 0
+    for ((header, items) in grouped) {
+        slots += TimelineSlot.Header(header, items.size)
+        for (item in items) {
+            slots += TimelineSlot.MediaTile(item, runningIndex++)
+        }
+    }
+    return slots
 }

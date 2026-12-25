@@ -62,6 +62,10 @@ data class AppSettings(
     val cloudWifiOnly: Boolean = true,
     val cloudIncrementalEnabled: Boolean = true,
     val cloudScheduleMode: BackupScheduleMode = BackupScheduleMode.OFF,
+    val cloudScheduleHour: Int = 2,
+    val cloudScheduleMinute: Int = 0,
+    val cloudChargingOnly: Boolean = false,
+    val cloudBatteryNotLow: Boolean = true,
     val telegramChunkPreset: TelegramChunkPreset = TelegramChunkPreset.SAFE_16MB,
     val backupNotificationsEnabled: Boolean = true,
     val sealedSchedulePassphrase: String = "",
@@ -126,6 +130,10 @@ class SettingsRepository(private val context: Context) {
         val CLOUD_WIFI_ONLY = booleanPreferencesKey("cloud_wifi_only")
         val CLOUD_INCREMENTAL = booleanPreferencesKey("cloud_incremental")
         val CLOUD_SCHEDULE = stringPreferencesKey("cloud_schedule")
+        val CLOUD_SCHEDULE_HOUR = intPreferencesKey("cloud_schedule_hour")
+        val CLOUD_SCHEDULE_MINUTE = intPreferencesKey("cloud_schedule_minute")
+        val CLOUD_CHARGING_ONLY = booleanPreferencesKey("cloud_charging_only")
+        val CLOUD_BATTERY_NOT_LOW = booleanPreferencesKey("cloud_battery_not_low")
         val TG_CHUNK_PRESET = stringPreferencesKey("tg_chunk_preset")
         val BACKUP_NOTIFICATIONS = booleanPreferencesKey("backup_notifications")
         val SEALED_SCHEDULE_PASS = stringPreferencesKey("sealed_schedule_pass")
@@ -206,6 +214,10 @@ class SettingsRepository(private val context: Context) {
             cloudWifiOnly = prefs[Keys.CLOUD_WIFI_ONLY] ?: true,
             cloudIncrementalEnabled = prefs[Keys.CLOUD_INCREMENTAL] ?: true,
             cloudScheduleMode = scheduleMode,
+            cloudScheduleHour = (prefs[Keys.CLOUD_SCHEDULE_HOUR] ?: 2).coerceIn(0, 23),
+            cloudScheduleMinute = (prefs[Keys.CLOUD_SCHEDULE_MINUTE] ?: 0).coerceIn(0, 59),
+            cloudChargingOnly = prefs[Keys.CLOUD_CHARGING_ONLY] ?: false,
+            cloudBatteryNotLow = prefs[Keys.CLOUD_BATTERY_NOT_LOW] ?: true,
             telegramChunkPreset = chunkPreset,
             backupNotificationsEnabled = prefs[Keys.BACKUP_NOTIFICATIONS] ?: true,
             sealedSchedulePassphrase = prefs[Keys.SEALED_SCHEDULE_PASS] ?: "",
@@ -321,6 +333,23 @@ class SettingsRepository(private val context: Context) {
     suspend fun setCloudWifiOnly(wifiOnly: Boolean) { context.dataStore.edit { it[Keys.CLOUD_WIFI_ONLY] = wifiOnly } }
     suspend fun setCloudIncremental(enabled: Boolean) { context.dataStore.edit { it[Keys.CLOUD_INCREMENTAL] = enabled } }
     suspend fun setCloudSchedule(mode: BackupScheduleMode) { context.dataStore.edit { it[Keys.CLOUD_SCHEDULE] = mode.name } }
+    suspend fun setCloudScheduleConfig(
+        mode: BackupScheduleMode,
+        hour: Int,
+        minute: Int,
+        wifiOnly: Boolean,
+        chargingOnly: Boolean,
+        batteryNotLow: Boolean
+    ) {
+        context.dataStore.edit {
+            it[Keys.CLOUD_SCHEDULE] = mode.name
+            it[Keys.CLOUD_SCHEDULE_HOUR] = hour.coerceIn(0, 23)
+            it[Keys.CLOUD_SCHEDULE_MINUTE] = minute.coerceIn(0, 59)
+            it[Keys.CLOUD_WIFI_ONLY] = wifiOnly
+            it[Keys.CLOUD_CHARGING_ONLY] = chargingOnly
+            it[Keys.CLOUD_BATTERY_NOT_LOW] = batteryNotLow
+        }
+    }
     suspend fun setTelegramChunkPreset(preset: TelegramChunkPreset) { context.dataStore.edit { it[Keys.TG_CHUNK_PRESET] = preset.name } }
     suspend fun setBackupNotifications(enabled: Boolean) { context.dataStore.edit { it[Keys.BACKUP_NOTIFICATIONS] = enabled } }
     suspend fun recordLastBackupTelemetry(timestampMillis: Long, summary: String, totalBytes: Long) {

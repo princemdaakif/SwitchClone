@@ -5,10 +5,14 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,15 +39,21 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,6 +87,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -158,8 +170,32 @@ fun VideoViewerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    var showControls by remember { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var bufferedMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var showSpeedMenu by remember { mutableStateOf(false) }
+    val speedOptions = remember { listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f) }
+
     val player = remember(uri, isTeleVaultStream) {
+        // Tuned LoadControl for fast initial frame, instant -10s replay, and snappy seeking on streamed videos
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                10_000, // minBufferMs
+                45_000, // maxBufferMs
+                1_200,  // bufferForPlaybackMs (fast start)
+                1_800   // bufferForPlaybackAfterRebufferMs (snappy seek recovery)
+            )
+            .setBackBuffer(15_000, /* retainBackBufferFromKeyframe = */ true)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         val builder = ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
         if (isTeleVaultStream) {
             val dsFactory = TeleVaultStreamDataSource.Factory(context)
             builder.setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
@@ -171,8 +207,33 @@ fun VideoViewerDialog(
         }
     }
 
+    LaunchedEffect(player) {
+        while (true) {
+            isPlaying = player.isPlaying
+            isBuffering = player.playbackState == Player.STATE_BUFFERING
+            durationMs = player.duration.coerceAtLeast(0L)
+            bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
+            if (!isScrubbing) {
+                positionMs = player.currentPosition.coerceAtLeast(0L)
+            }
+            delay(200L)
+        }
+    }
+
     DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                durationMs = player.duration.coerceAtLeast(0L)
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+        }
+        player.addListener(listener)
         onDispose {
+            player.removeListener(listener)
             player.release()
             streamBackupId?.let { TeleVaultStreamRegistry.clearSession(it) }
         }
@@ -186,43 +247,250 @@ fun VideoViewerDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { showControls = !showControls }
         ) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         this.player = player
-                        useController = true
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                        useController = false
+                        keepScreenOn = true
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+
+            // Center buffering spinner
+            if (isBuffering) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(44.dp)
+                )
+            }
+
+            // Top bar overlay
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("video_viewer_close")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close video", tint = Color.White)
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (isTeleVaultStream) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("video_viewer_close")
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close video", tint = Color.White)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Direct Encrypted Stream • Saved Messages",
+                            text = title,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isTeleVaultStream) {
+                            Text(
+                                text = "Encrypted stream • Fast buffering",
+                                color = Color.White.copy(alpha = 0.78f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                    Box {
+                        val speedLabel = if (playbackSpeed == 1f) "1x" else "${playbackSpeed.toString().trimEnd('0').trimEnd('.')}x"
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { showSpeedMenu = true }
+                                .testTag("video_speed_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(width = 56.dp, height = 48.dp)
+                            ) {
+                                Text(
+                                    text = speedLabel,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showSpeedMenu,
+                            onDismissRequest = { showSpeedMenu = false }
+                        ) {
+                            speedOptions.forEach { speed ->
+                                val label = if (speed == 1f) "1x (Normal)" else "${speed.toString().trimEnd('0').trimEnd('.')}x"
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = label,
+                                            fontWeight = if (speed == playbackSpeed) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (speed == playbackSpeed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        playbackSpeed = speed
+                                        player.setPlaybackSpeed(speed)
+                                        showSpeedMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Center Play/Pause & Skip Controls
+            AnimatedVisibility(
+                visible = showControls && !isBuffering,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(24.dp)
+                ) {
+                    IconButton(
+                        onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                    ) {
+                        Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            if (player.isPlaying) player.pause() else player.play()
+                        },
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f))
+                            .testTag("video_play_pause_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val maxPos = player.duration.coerceAtLeast(0L)
+                            val target = player.currentPosition + 10_000L
+                            player.seekTo(if (maxPos > 0L) target.coerceAtMost(maxPos) else target)
+                        },
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                    ) {
+                        Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
+                }
+            }
+
+            // Bottom Scrubbing Seek Bar with Live Buffered Track
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                val safeDuration = durationMs.coerceAtLeast(1L)
+                val displayPositionMs = if (isScrubbing) (scrubFraction * safeDuration).toLong() else positionMs
+                val sliderValue = if (durationMs > 0L) {
+                    (displayPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                val bufferedFraction = if (durationMs > 0L) {
+                    (bufferedMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        LinearProgressIndicator(
+                            progress = { bufferedFraction },
+                            color = Color.White.copy(alpha = 0.45f),
+                            trackColor = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                        )
+                        Slider(
+                            value = sliderValue,
+                            enabled = durationMs > 0L,
+                            onValueChange = { frac ->
+                                isScrubbing = true
+                                scrubFraction = frac
+                            },
+                            onValueChangeFinished = {
+                                if (durationMs > 0L) {
+                                    val target = (scrubFraction * durationMs).toLong()
+                                    player.seekTo(target)
+                                    positionMs = target
+                                }
+                                isScrubbing = false
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("video_seek_slider")
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp)
+                    ) {
+                        Text(
+                            text = formatPlaybackMs(displayPositionMs),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Text(
+                            text = if (durationMs > 0L) formatPlaybackMs(durationMs) else "--:--",
                             color = Color.White.copy(alpha = 0.78f),
                             style = MaterialTheme.typography.labelSmall
                         )
@@ -231,6 +499,14 @@ fun VideoViewerDialog(
             }
         }
     }
+}
+
+private fun formatPlaybackMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0L) "%d:%02d:%02d".format(hrs, mins, secs) else "%d:%02d".format(mins, secs)
 }
 
 /**

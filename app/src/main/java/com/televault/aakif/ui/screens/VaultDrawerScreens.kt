@@ -40,7 +40,12 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.net.Uri
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,14 +54,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil.compose.AsyncImage
 import com.televault.aakif.data.local.CloudVaultEntryEntity
 import com.televault.aakif.data.local.GalleryMediaEntity
 import com.televault.aakif.util.Formatters
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 @Composable
@@ -114,28 +127,54 @@ fun LockedFolderScreen(
     lockedPhotos: List<GalleryMediaEntity>,
     onVerifyPin: (String) -> Boolean,
     onOpenFile: (CloudVaultEntryEntity) -> Unit,
+    onOpenPhoto: (GalleryMediaEntity) -> Unit = {},
     onUnlockFile: (CloudVaultEntryEntity) -> Unit,
     onUnlockPhoto: (GalleryMediaEntity) -> Unit,
     onBack: () -> Unit
 ) {
-    var unlocked by remember { mutableStateOf(!hasPinConfigured) }
+    // Exclusive biometric authentication gate for Secure Locked Folder;
+    // never blocks standard TeleVault navigation and auto-relocks when backgrounded.
+    var unlocked by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                val activity = context.findActivity()
+                if (activity?.isChangingConfigurations != true) {
+                    unlocked = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unlocked = false
+        }
+    }
+
     if (!unlocked) {
         AppLockScreen(
-            biometricPreferred = biometricPreferred,
+            biometricPreferred = true,
             hasPinConfigured = hasPinConfigured,
             onVerifyPin = { pin ->
                 val ok = onVerifyPin(pin)
                 if (ok) unlocked = true
                 ok
             },
-            onBiometricSuccess = { unlocked = true }
+            onBiometricSuccess = { unlocked = true },
+            title = "Secure Locked Folder",
+            subtitle = "Authenticate with fingerprint, face, or screen lock to unlock private items",
+            onCancel = onBack,
+            biometricOnly = true
         )
         return
     }
 
     DrawerSubScreenScaffold(
-        title = "Locked Folder",
-        subtitle = "Hidden & protected from Photos and Android gallery",
+        title = "Secure Locked Folder",
+        subtitle = "Biometric-protected & hidden from Photos and Android gallery",
         icon = Icons.Rounded.Lock,
         onBack = onBack
     ) {
@@ -163,15 +202,91 @@ fun LockedFolderScreen(
                     )
                 }
                 items(lockedPhotos, key = { "lp_${it.mediaKey}" }) { media ->
-                    VaultSimpleItemRow(
-                        title = media.displayName,
-                        subtitle = Formatters.formatBytes(media.sizeBytes),
-                        leadingIcon = Icons.Rounded.Lock,
-                        actionIcon = Icons.Rounded.LockOpen,
-                        actionDesc = "Move photo back to Photos",
-                        onClick = {},
-                        onAction = { onUnlockPhoto(media) }
-                    )
+                    val thumbModel: Any? = when {
+                        media.thumbnailPath.isNotBlank() && File(media.thumbnailPath).exists() -> File(media.thumbnailPath)
+                        media.localUri.isNotBlank() -> Uri.parse(media.localUri)
+                        else -> null
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onOpenPhoto(media) }
+                            .testTag("locked_photo_row_${media.mediaKey}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                if (thumbModel != null) {
+                                    AsyncImage(
+                                        model = thumbModel,
+                                        contentDescription = media.displayName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(2.dp)
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.65f))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = media.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${Formatters.formatBytes(media.sizeBytes)} • Tap to view",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { onUnlockPhoto(media) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LockOpen,
+                                    contentDescription = "Move photo back to Photos",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -472,4 +587,10 @@ private fun EmptyVaultState(
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

@@ -44,6 +44,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,6 +60,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -94,10 +97,12 @@ import com.televault.aakif.data.local.CloudVaultEntryEntity
 import com.televault.aakif.data.local.GalleryMediaEntity
 import com.televault.aakif.ui.MainViewModel
 import com.televault.aakif.ui.components.GoogleAccountPopupDialog
+import com.televault.aakif.ui.components.computeStorageBreakdown
 import com.televault.aakif.ui.screens.ActiveMediaViewer
 import com.televault.aakif.ui.screens.AppLockScreen
 import com.televault.aakif.ui.screens.ArchiveViewerDialog
 import com.televault.aakif.ui.screens.AudioMiniPlayerBar
+import com.televault.aakif.ui.screens.AutoBackupScheduleScreen
 import com.televault.aakif.ui.screens.BackupPartsInspectorDialog
 import com.televault.aakif.ui.screens.BackupPasswordPromptDialog
 import com.televault.aakif.ui.screens.DeviceBackupSimpleScreen
@@ -116,6 +121,7 @@ import com.televault.aakif.ui.screens.SettingsScreen
 import com.televault.aakif.ui.screens.SmartRestorePickerDialog
 import com.televault.aakif.ui.screens.SystemSettingsRestoreChecklistDialog
 import com.televault.aakif.ui.screens.TelegramConnectDialog
+import com.televault.aakif.util.Formatters
 import com.televault.aakif.ui.screens.TextCodeViewerDialog
 import com.televault.aakif.ui.screens.TrashScreen
 import com.televault.aakif.ui.screens.VideoViewerDialog
@@ -134,6 +140,7 @@ import java.io.File
 @Serializable object RouteTrash
 @Serializable object RouteOffline
 @Serializable object RouteCleaner
+@Serializable object RouteAutoBackupSchedule
 
 private data class TopLevelNavItem<T : Any>(
     val route: T,
@@ -282,6 +289,7 @@ private fun TeleVaultAppRoot(
     val streamCacheBytes by viewModel.streamCacheBytes.collectAsStateWithLifecycle()
     val appUpdateInfo by viewModel.appUpdateInfo.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
+    val freeUpSpacePrompt by viewModel.freeUpSpacePrompt.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -340,6 +348,26 @@ private fun TeleVaultAppRoot(
             viewModel.markItemsCloudOnlyAfterDelete(pendingFreeUpItems)
         }
         pendingFreeUpItems = emptyList()
+    }
+
+    val requestFreeUpDeviceSpace: (List<GalleryMediaEntity>) -> Unit = { items ->
+        if (items.isNotEmpty()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val uris = items.mapNotNull { runCatching { Uri.parse(it.localUri) }.getOrNull() }
+                if (uris.isNotEmpty()) {
+                    pendingFreeUpItems = items
+                    val pi = MediaStore.createDeleteRequest(context.contentResolver, uris)
+                    deleteRequestLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                }
+            } else {
+                items.forEach {
+                    it.localUri.takeIf { u -> u.isNotBlank() }?.let { u ->
+                        runCatching { context.contentResolver.delete(Uri.parse(u), null, null) }
+                    }
+                }
+                viewModel.markItemsCloudOnlyAfterDelete(items)
+            }
+        }
     }
 
     LaunchedEffect(uiNotice) {
@@ -926,10 +954,14 @@ private fun TeleVaultAppRoot(
                         recentPhotos = filteredPhotos,
                         recentFiles = filteredFiles,
                         cloudProgress = cloudProgress,
+                        backupRuns = cloudBackupRuns,
                         onBackUpNowClick = {
                             pendingSingleFileUploadUri = null
                             showBackupPasswordDialog = true
                         },
+                        onRetryQueueClick = { viewModel.retryBackupQueue() },
+                        onRetryRunClick = { run -> viewModel.retryBackupRun(run) },
+                        onDismissRunClick = { run -> viewModel.dismissBackupRun(run) },
                         onOpenPhotosClick = { navigateToTopLevel(RoutePhotos) },
                         onOpenFilesClick = { navigateToTopLevel(RouteFiles) },
                         onOpenPhotoItem = { item ->
@@ -967,24 +999,7 @@ private fun TeleVaultAppRoot(
                         onUpdatePhotoChargingOnly = { viewModel.updatePhotoBackupChargingOnly(it) },
                         onUpdatePhotoBatteryNotLow = { viewModel.updatePhotoBackupBatteryNotLow(it) },
                         onUpdatePhotoFolders = { viewModel.updatePhotoBackupFolders(it) },
-                        onRequestFreeUpSpace = { items ->
-                            if (items.isEmpty()) return@PhotosGalleryScreen
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                val uris = items.mapNotNull { runCatching { Uri.parse(it.localUri) }.getOrNull() }
-                                if (uris.isNotEmpty()) {
-                                    pendingFreeUpItems = items
-                                    val pi = MediaStore.createDeleteRequest(context.contentResolver, uris)
-                                    deleteRequestLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
-                                }
-                            } else {
-                                items.forEach {
-                                    it.localUri.takeIf { u -> u.isNotBlank() }?.let { u ->
-                                        runCatching { context.contentResolver.delete(Uri.parse(u), null, null) }
-                                    }
-                                }
-                                viewModel.markItemsCloudOnlyAfterDelete(items)
-                            }
-                        }
+                        onRequestFreeUpSpace = requestFreeUpDeviceSpace
                     )
                 }
 
@@ -1032,7 +1047,10 @@ private fun TeleVaultAppRoot(
                             }
                         },
                         onMoveToLocked = { entry -> viewModel.toggleCloudLocked(entry) },
-                        onMoveToTrash = { list -> viewModel.moveCloudToTrash(list) }
+                        onMoveToTrash = { list -> viewModel.moveCloudToTrash(list) },
+                        onBulkMoveCloudEntries = { list, folder -> viewModel.bulkMoveCloudVaultEntries(list, folder) },
+                        onBulkMoveToLocked = { list -> viewModel.bulkMoveCloudToLocked(list) },
+                        onBulkToggleFavorite = { list -> viewModel.bulkToggleCloudFavorite(list) }
                     )
                 }
 
@@ -1065,6 +1083,9 @@ private fun TeleVaultAppRoot(
                 }
 
                 composable<RouteSettings> {
+                    val storageBreakdown = remember(cloudVaultEntries, localBackupStorageBytes) {
+                        computeStorageBreakdown(cloudVaultEntries, localBackupStorageBytes)
+                    }
                     SettingsScreen(
                         settings = settings,
                         saveLocationPath = viewModel.getSaveLocationDisplay(),
@@ -1072,6 +1093,8 @@ private fun TeleVaultAppRoot(
                         localBackupBytes = localBackupStorageBytes,
                         cacheBytes = appCacheBytes,
                         cloudRunsCount = cloudBackupRuns.size,
+                        storageBreakdown = storageBreakdown,
+                        onOpenAutoBackupSchedule = { navController.navigate(RouteAutoBackupSchedule) },
                         onBack = { navController.popBackStack() },
                         onRefreshStorage = { viewModel.refreshStorageMetrics() },
                         onRecheckEngine = { viewModel.recheckEngineStatus() },
@@ -1138,6 +1161,11 @@ private fun TeleVaultAppRoot(
                             if (pw.isNotBlank()) viewModel.openCloudVaultEntryWithPassword(entry, pw)
                             else pendingVaultPasswordAction = entry to false
                         },
+                        onOpenPhoto = { media ->
+                            viewModel.openGalleryMediaItem(media, lockedGalleryItems) { entry ->
+                                pendingVaultPasswordAction = entry to false
+                            }
+                        },
                         onUnlockFile = { entry -> viewModel.toggleCloudLocked(entry) },
                         onUnlockPhoto = { media -> viewModel.toggleGalleryLocked(media) },
                         onBack = { navController.popBackStack() }
@@ -1181,8 +1209,67 @@ private fun TeleVaultAppRoot(
                         onBack = { navController.popBackStack() }
                     )
                 }
+
+                composable<RouteAutoBackupSchedule> {
+                    AutoBackupScheduleScreen(
+                        settings = settings,
+                        onSave = { mode, hour, minute, wifiOnly, chargingOnly, batteryNotLow, syncPhotosSameTime ->
+                            viewModel.saveCloudScheduleConfig(
+                                mode = mode,
+                                hour = hour,
+                                minute = minute,
+                                wifiOnly = wifiOnly,
+                                chargingOnly = chargingOnly,
+                                batteryNotLow = batteryNotLow,
+                                syncPhotosSameTime = syncPhotosSameTime
+                            )
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
             }
         }
     }
+    }
+
+    val reclaimPrompt = freeUpSpacePrompt
+    if (reclaimPrompt != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissFreeUpSpacePrompt() },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.CleaningServices,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Backup complete — free up space?") },
+            text = {
+                Text(
+                    "You can safely remove ${reclaimPrompt.items.size} verified photo(s) and video(s) " +
+                        "(${Formatters.formatBytes(reclaimPrompt.totalBytes)}) from your phone. " +
+                        "Encrypted copies stay ready in your cloud vault anytime."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.dismissFreeUpSpacePrompt()
+                        requestFreeUpDeviceSpace(reclaimPrompt.items)
+                    },
+                    modifier = Modifier.testTag("post_backup_free_up_button")
+                ) {
+                    Text("Free Up Space")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.dismissFreeUpSpacePrompt() },
+                    modifier = Modifier.testTag("post_backup_free_up_dismiss")
+                ) {
+                    Text("Not Now")
+                }
+            }
+        )
     }
 }
