@@ -161,7 +161,8 @@ fun HomeScreen(
     onOpenFileItem: (CloudVaultEntryEntity) -> Unit = {},
     onConnectTelegramClick: () -> Unit,
     onTogglePauseCloud: () -> Unit,
-    onCancelCloud: () -> Unit
+    onCancelCloud: () -> Unit,
+    onOpenQueueClick: (() -> Unit)? = null
 ) {
     var showBackupQueueSheet by remember { mutableStateOf(false) }
 
@@ -474,7 +475,10 @@ fun HomeScreen(
 
                                     if (telegramLinked && (backupRuns.isNotEmpty() || restoreQueue.isNotEmpty() || cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED)) {
                                         TextButton(
-                                            onClick = { showBackupQueueSheet = true },
+                                            onClick = {
+                                                if (onOpenQueueClick != null) onOpenQueueClick()
+                                                else showBackupQueueSheet = true
+                                            },
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .testTag("home_queue_button")

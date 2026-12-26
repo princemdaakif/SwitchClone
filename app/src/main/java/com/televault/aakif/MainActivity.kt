@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -168,6 +169,7 @@ import java.io.File
 @Serializable object RouteOffline
 @Serializable object RouteCleaner
 @Serializable object RouteAutoBackupSchedule
+@Serializable object RouteTransferQueue
 
 private data class TopLevelNavItem<T : Any>(
     val route: T,
@@ -336,6 +338,7 @@ private fun TeleVaultAppRoot(
     val appUpdateInstallState by viewModel.appUpdateInstallState.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val freeUpSpacePrompt by viewModel.freeUpSpacePrompt.collectAsStateWithLifecycle()
+    var dismissedUpdateVersion by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.autoCheckForUpdatesOnLaunch()
@@ -966,6 +969,22 @@ private fun TeleVaultAppRoot(
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 NavigationDrawerItem(
+                    label = {
+                        val activeBadge = if (cloudProgress.isRunning) 1 else 0
+                        val attentionCount = cloudBackupRuns.count { it.status == "FAILED" || it.status == "PAUSED" || it.status == "IN_PROGRESS" } +
+                            restoreQueueItems.count { it.status == com.televault.aakif.backup.TransferQueueStatus.FAILED || it.status == com.televault.aakif.backup.TransferQueueStatus.PAUSED }
+                        val total = maxOf(activeBadge, attentionCount)
+                        Text(if (total > 0) "Transfer Queue ($total)" else "Transfer Queue")
+                    },
+                    selected = currentDestination?.hasRoute(RouteTransferQueue::class) == true,
+                    icon = { Icon(Icons.Rounded.Speed, contentDescription = null) },
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        navController.navigate(RouteTransferQueue) { launchSingleTop = true }
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).testTag("drawer_transfer_queue")
+                )
+                NavigationDrawerItem(
                     label = { Text("Settings") },
                     selected = currentDestination?.hasRoute(RouteSettings::class) == true,
                     icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
@@ -1006,7 +1025,10 @@ private fun TeleVaultAppRoot(
                         onTogglePause = { viewModel.togglePauseCloudTransfer() },
                         onCancel = { viewModel.cancelCloudTransfer() },
                         onRetry = { viewModel.retryActiveOrLastFailedTransfer() },
-                        onDismiss = { viewModel.dismissFailedCloudProgress() }
+                        onDismiss = { viewModel.dismissFailedCloudProgress() },
+                        modifier = Modifier.clickable {
+                            navController.navigate(RouteTransferQueue) { launchSingleTop = true }
+                        }
                     )
                 }
                 val activeAudio = audioPlayerState
@@ -1218,7 +1240,14 @@ private fun TeleVaultAppRoot(
                         totalFilesCount = cloudVaultEntries.size,
                         lockedItemsCount = lockedItemsCount,
                         availableUpdate = appUpdateInfo,
-                        onOpenUpdateClick = { viewModel.checkForAppUpdates() },
+                        onOpenUpdateClick = {
+                            if (appUpdateInfo != null) {
+                                dismissedUpdateVersion = null
+                            } else {
+                                dismissedUpdateVersion = null
+                                viewModel.checkForAppUpdates()
+                            }
+                        },
                         cloudProgress = cloudProgress,
                         backupRuns = cloudBackupRuns,
                         restoreQueue = restoreQueueItems,
@@ -1261,7 +1290,10 @@ private fun TeleVaultAppRoot(
                         },
                         onConnectTelegramClick = { showTelegramConnectDialog = true },
                         onTogglePauseCloud = { viewModel.togglePauseCloudTransfer() },
-                        onCancelCloud = { viewModel.cancelCloudTransfer() }
+                        onCancelCloud = { viewModel.cancelCloudTransfer() },
+                        onOpenQueueClick = {
+                            navController.navigate(RouteTransferQueue) { launchSingleTop = true }
+                        }
                     )
                 }
 
@@ -1555,7 +1587,10 @@ private fun TeleVaultAppRoot(
                         onUpdateSilentAppRestore = { viewModel.updateSilentAppRestoreEnabled(it) },
                         onUpdateNetworkMode = { viewModel.updateNetworkMode(it) },
                         onUpdateLowDataMode = { viewModel.updateLowDataMode(it) },
-                        onCheckForUpdates = { viewModel.checkForAppUpdates() },
+                        onCheckForUpdates = {
+                            dismissedUpdateVersion = null
+                            viewModel.checkForAppUpdates()
+                        },
                         onInstallLocalApkUri = { uri -> viewModel.installLocalUpdateApk(uri) },
                         isCheckingUpdate = isCheckingUpdate,
                         appUpdateInfo = appUpdateInfo,
@@ -1656,18 +1691,44 @@ private fun TeleVaultAppRoot(
                         onBack = { navController.popBackStack() }
                     )
                 }
+
+                composable<RouteTransferQueue> {
+                    com.televault.aakif.ui.screens.TransferQueueScreen(
+                        cloudProgress = cloudProgress,
+                        backupRuns = cloudBackupRuns,
+                        restoreQueue = restoreQueueItems,
+                        onTogglePause = { viewModel.togglePauseCloudTransfer() },
+                        onCancelActive = { viewModel.cancelCloudTransfer() },
+                        onRetryAll = { viewModel.retryBackupQueue() },
+                        onRetryRun = { run -> viewModel.retryBackupRun(run) },
+                        onDismissRun = { run -> viewModel.dismissBackupRun(run) },
+                        onRestoreRun = { run -> viewModel.openRestorePickerForRun(run) },
+                        onRetryRestore = { item -> viewModel.retryRestoreQueueItem(item) },
+                        onDismissRestore = { item -> viewModel.dismissRestoreQueueItem(item) },
+                        onRetryFailedBanner = { viewModel.retryActiveOrLastFailedTransfer() },
+                        onDismissFailedBanner = { viewModel.dismissFailedCloudProgress() },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
             }
         }
     }
     }
 
     val pendingAppUpdate = appUpdateInfo
-    if (pendingAppUpdate != null) {
+    if (pendingAppUpdate != null && dismissedUpdateVersion != pendingAppUpdate.latestVersion) {
         InAppUpdatePopupDialog(
             update = pendingAppUpdate,
             installState = appUpdateInstallState,
             onUpdateNow = { viewModel.downloadAndInstallAppUpdate(pendingAppUpdate) },
-            onDismiss = { viewModel.clearAppUpdateInfo() }
+            onDismiss = {
+                if (pendingAppUpdate.hasUpdate) {
+                    dismissedUpdateVersion = pendingAppUpdate.latestVersion
+                } else {
+                    dismissedUpdateVersion = null
+                    viewModel.clearAppUpdateInfo()
+                }
+            }
         )
     }
 
