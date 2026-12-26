@@ -54,6 +54,7 @@ jobs:
             STORE_PW="${RELEASE_STORE_PASSWORD:-televault_release_key}"
             KEY_PW="${RELEASE_KEY_PASSWORD:-$STORE_PW}"
           else
+            echo "::warning::RELEASE_KEYSTORE_BASE64 secret is not set! Android shows 'package conflicts with an existing package' whenever each build uses a different signing key. Add RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in GitHub Secrets for seamless in-place updates forever."
             STORE_PW="televault_release_key"
             KEY_PW="televault_release_key"
             keytool -genkeypair -v \
@@ -72,6 +73,40 @@ jobs:
           echo "STORE_PASSWORD=${STORE_PW}" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=${KEY_PW}" >> "$GITHUB_ENV"
 
+      - name: Auto-Bump Version & Build What's New Notes
+        id: version_meta
+        run: |
+          set -e
+          BASE_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
+          BASE_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]*([0-9]+).*/\1/' || true)
+          BASE_NAME="${BASE_NAME:-1.3}"
+          BASE_CODE="${BASE_CODE:-4}"
+          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            FINAL_NAME="${GITHUB_REF_NAME#v}"
+          else
+            MAJOR_MINOR=$(echo "$BASE_NAME" | awk -F. '{if (NF>=2) print $1"."$2; else print $1".0"}')
+            FINAL_NAME="${MAJOR_MINOR}.${RUN_NUM}"
+          fi
+          FINAL_CODE=$((BASE_CODE + RUN_NUM))
+
+          sed -i -E "s/versionCode\s*=\s*[0-9]+/versionCode = ${FINAL_CODE}/" app/build.gradle.kts
+          sed -i -E "s/versionName\s*=\s*\"[^\"]+\"/versionName = \"${FINAL_NAME}\"/" app/build.gradle.kts
+
+          echo "version_name=${FINAL_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${FINAL_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=v${FINAL_NAME}" >> "$GITHUB_OUTPUT"
+
+          NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
+          {
+            echo "### What's New in v${FINAL_NAME}"
+            echo ""
+            git log -n 8 --no-merges --pretty=format:"- %s" || true
+            echo ""
+          } > "$NOTES_FILE"
+          cat "$NOTES_FILE"
+
       - name: Ensure .env exists from .env.example
         run: |
           if [ ! -f ".env" ] && [ -f ".env.example" ]; then
@@ -87,20 +122,11 @@ jobs:
         run: |
           ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Detect Version & Package APK
+      - name: Package Release APK
         id: package_apk
         run: |
           set -e
-          VERSION_NAME=""
-          if [ -f "app/build.gradle.kts" ]; then
-            VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-          elif [ -f "app/build.gradle" ]; then
-            VERSION_NAME=$(grep -E 'versionName\s+' app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
-          fi
-          VERSION_NAME="${VERSION_NAME:-1.0}"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "tag_name=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-
+          VERSION_NAME="${{ steps.version_meta.outputs.version_name }}"
           APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1 || true)
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
             APK_SRC=$(find app/build/outputs/apk -name "*.apk" | head -n 1 || true)
@@ -118,17 +144,18 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: TeleVault-v${{ steps.package_apk.outputs.version_name }}
+          name: TeleVault-v${{ steps.version_meta.outputs.version_name }}
           path: ${{ steps.package_apk.outputs.apk_file }}
           if-no-files-found: error
 
       - name: Publish Signed APK to GitHub Releases
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v${{ steps.package_apk.outputs.version_name }}
-          name: TeleVault v${{ steps.package_apk.outputs.version_name }}
+          tag_name: v${{ steps.version_meta.outputs.version_name }}
+          name: TeleVault v${{ steps.version_meta.outputs.version_name }}
+          body_path: ${{ runner.temp }}/release_notes.md
           make_latest: true
-          generate_release_notes: true
+          generate_release_notes: false
           files: ${{ steps.package_apk.outputs.apk_file }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

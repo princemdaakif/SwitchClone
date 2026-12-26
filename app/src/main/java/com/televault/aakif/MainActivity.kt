@@ -243,6 +243,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         appViewModel.refreshPermissions()
         appViewModel.recheckEngineStatus(showNotice = false)
+        appViewModel.autoCheckForUpdatesOnLaunch()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -653,9 +653,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val appUpdateInstallState = UpdateChecker.installState
 
     private val autoAttemptedUpdateVersions = mutableSetOf<String>()
+    private var lastAutoUpdateCheckMillis = 0L
 
-    fun autoCheckForUpdatesOnLaunch() {
-        if (_isCheckingUpdate.value || _appUpdateInfo.value != null) return
+    fun autoCheckForUpdatesOnLaunch(force: Boolean = false) {
+        if (_isCheckingUpdate.value) return
+        val now = System.currentTimeMillis()
+        if (!force && lastAutoUpdateCheckMillis > 0L && (now - lastAutoUpdateCheckMillis) < 120_000L) return
+        lastAutoUpdateCheckMillis = now
         viewModelScope.launch {
             _isCheckingUpdate.value = true
             val res = UpdateChecker.checkForUpdates()

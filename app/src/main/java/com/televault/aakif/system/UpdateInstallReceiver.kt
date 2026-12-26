@@ -49,7 +49,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_FAILURE_CONFLICT -> {
                 UpdateChecker.emitInstallState(
                     ApkInstallState.Error(
-                        "Package signature conflict with the installed app. Reinstall with a matching signed APK."
+                        "Signing key mismatch with installed TeleVault. Ensure GitHub Secrets has your consistent RELEASE_KEYSTORE_BASE64 key for seamless updates without uninstalling."
                     )
                 )
             }

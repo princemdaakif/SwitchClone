@@ -69,9 +69,10 @@ object UpdateChecker {
     private val VERSION_REGEX = Regex("""(\d+\.\d+(?:\.\d+)?)""")
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -95,14 +96,33 @@ object UpdateChecker {
 
             val candidates = mutableListOf<GitHubReleaseResponse>()
 
-            // 1. Try /releases/latest first (fastest path for standard releases)
+            // 1. Fast path: check /releases/latest first
             val latestCode = fetchJson(LATEST_RELEASE_API) { body ->
                 runCatching { json.decodeFromString<GitHubReleaseResponse>(body) }.getOrNull()
                     ?.takeIf { !it.draft }
                     ?.let { candidates.add(it) }
             }
 
-            // 2. Also query /releases to include pre-releases, un-flagged latest releases, or higher semver APKs
+            // Return immediately when /releases/latest already contains a strictly newer direct APK
+            candidates.firstOrNull()?.let { rel ->
+                val apkAsset = rel.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+                val latestVer = extractVersionString(rel.tagName)
+                    .ifBlank { extractVersionString(apkAsset?.name.orEmpty()) }
+                    .ifBlank { extractVersionString(rel.name) }
+                if (apkAsset != null && apkAsset.downloadUrl.isNotBlank() && isNewerVersion(latestVer, currentClean)) {
+                    return@runCatching AppUpdateInfo(
+                        currentVersion = currentClean,
+                        latestVersion = latestVer,
+                        hasUpdate = true,
+                        changelog = rel.body.trim().ifBlank { "Bug fixes and performance improvements." },
+                        downloadUrl = apkAsset.downloadUrl,
+                        isDirectApk = true,
+                        apkSizeBytes = apkAsset.size
+                    )
+                }
+            }
+
+            // 2. Fallback: query /releases to pick up pre-releases, un-flagged latest releases, or higher semver APKs
             val listCode = fetchJson(ALL_RELEASES_API) { body ->
                 runCatching { json.decodeFromString<List<GitHubReleaseResponse>>(body) }.getOrNull()
                     ?.filter { !it.draft }
@@ -231,7 +251,7 @@ object UpdateChecker {
                 val total = body.contentLength().takeIf { it > 0L } ?: update.apkSizeBytes
                 var downloaded = 0L
                 var lastPct = -1
-                val buffer = ByteArray(64 * 1024)
+                val buffer = ByteArray(256 * 1024)
                 body.byteStream().use { input ->
                     FileOutputStream(outFile).use { output ->
                         while (true) {
