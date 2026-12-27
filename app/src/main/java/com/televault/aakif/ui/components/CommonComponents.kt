@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.televault.aakif.backup.CloudBackupProgressState
 import com.televault.aakif.backup.CloudTransferStage
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
 
@@ -108,20 +111,13 @@ fun DriveEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(72.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(34.dp)
-            )
-        }
+        VaultTintedIconBox(
+            icon = icon,
+            contentDescription = title,
+            boxSize = 68.dp,
+            cornerRadius = 18.dp,
+            iconSize = 32.dp
+        )
         Spacer(Modifier.height(16.dp))
         Text(
             text = title,
@@ -140,7 +136,8 @@ fun DriveEmptyState(
             Spacer(Modifier.height(16.dp))
             Button(
                 onClick = onActionClick,
-                shape = RoundedCornerShape(999.dp)
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(actionLabel, fontWeight = FontWeight.SemiBold)
             }
@@ -257,6 +254,7 @@ fun CloudLiveProgressBanner(
                     if (onRetry != null) {
                         Button(
                             onClick = onRetry,
+                            shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.error,
                                 contentColor = MaterialTheme.colorScheme.onError
@@ -277,6 +275,7 @@ fun CloudLiveProgressBanner(
                     }
                     OutlinedButton(
                         onClick = onDismiss ?: onCancel,
+                        shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -298,6 +297,7 @@ fun CloudLiveProgressBanner(
                 ) {
                     OutlinedButton(
                         onClick = onTogglePause,
+                        shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -313,6 +313,7 @@ fun CloudLiveProgressBanner(
                     }
                     OutlinedButton(
                         onClick = onCancel,
+                        shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -348,9 +349,10 @@ fun GlobalFloatingTransferBar(
         state.isPaused -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.primary
     }
+    val tokens = LocalAppDesignTokens.current
     val containerColor = when {
         isFailed -> MaterialTheme.colorScheme.errorContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+        else -> MaterialTheme.colorScheme.surface
     }
     val primaryText = when {
         state.originalFileName.isNotBlank() -> state.originalFileName
@@ -375,10 +377,16 @@ fun GlobalFloatingTransferBar(
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = containerColor,
-        tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
+        border = BorderStroke(
+            1.dp,
+            if (isFailed) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+            else if (tokens.isAmoled) MaterialTheme.colorScheme.outlineVariant
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+        ),
+        tonalElevation = 0.dp,
+        shadowElevation = 4.dp,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -394,20 +402,14 @@ fun GlobalFloatingTransferBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(accentColor.copy(alpha = 0.14f))
-                ) {
-                    Icon(
-                        imageVector = if (isFailed) Icons.Rounded.Refresh else Icons.Rounded.CloudQueue,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                VaultTintedIconBox(
+                    icon = if (isFailed) Icons.Rounded.Refresh else Icons.Rounded.CloudQueue,
+                    containerColor = accentColor.copy(alpha = 0.14f),
+                    tint = accentColor,
+                    boxSize = 38.dp,
+                    cornerRadius = 11.dp,
+                    iconSize = 20.dp
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
@@ -441,7 +443,9 @@ fun GlobalFloatingTransferBar(
                 if (isFailed) {
                     IconButton(
                         onClick = onRetry,
-                        modifier = Modifier.testTag("global_transfer_retry_button")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("global_transfer_retry_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
@@ -451,7 +455,9 @@ fun GlobalFloatingTransferBar(
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.testTag("global_transfer_dismiss_button")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("global_transfer_dismiss_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -462,7 +468,9 @@ fun GlobalFloatingTransferBar(
                 } else {
                     IconButton(
                         onClick = onTogglePause,
-                        modifier = Modifier.testTag("global_transfer_pause_button")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("global_transfer_pause_button")
                     ) {
                         Icon(
                             imageVector = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
@@ -472,7 +480,9 @@ fun GlobalFloatingTransferBar(
                     }
                     IconButton(
                         onClick = onCancel,
-                        modifier = Modifier.testTag("global_transfer_cancel_button")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("global_transfer_cancel_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,

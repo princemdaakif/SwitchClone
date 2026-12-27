@@ -72,7 +72,10 @@ import com.televault.aakif.backup.CloudTransferStage
 import com.televault.aakif.backup.RestoreQueueEntry
 import com.televault.aakif.backup.TransferQueueStatus
 import com.televault.aakif.data.local.CloudBackupRunEntity
+import com.televault.aakif.ui.components.VaultSectionTitle
+import com.televault.aakif.ui.components.VaultTintedIconBox
 import com.televault.aakif.ui.theme.AmberBadge
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
 
@@ -141,7 +144,10 @@ fun TransferQueueScreen(
         }
     }
 
-    val hairlineBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    val tokens = LocalAppDesignTokens.current
+    val hairlineBorder = if (tokens.isAmoled) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    } else null
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -153,7 +159,9 @@ fun TransferQueueScreen(
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.testTag("transfer_queue_back_button")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("transfer_queue_back_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -235,13 +243,14 @@ fun TransferQueueScreen(
                 // 2. Restore Queue (Paused / Failed / Queued)
                 if (attentionRestores.isNotEmpty()) {
                     item(key = "hdr_pending_restores") {
-                        SectionLabel("Restores needing attention (${attentionRestores.size})")
+                        VaultSectionTitle("Restores needing attention (${attentionRestores.size})")
                     }
                     item(key = "list_pending_restores") {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surface,
                             border = hairlineBorder,
+                            tonalElevation = 0.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column {
@@ -266,13 +275,14 @@ fun TransferQueueScreen(
                 // 3. Backup Queue (Paused / Failed / In Progress)
                 if (attentionRuns.isNotEmpty()) {
                     item(key = "hdr_pending_backups") {
-                        SectionLabel("Backups needing attention (${attentionRuns.size})")
+                        VaultSectionTitle("Backups needing attention (${attentionRuns.size})")
                     }
                     item(key = "list_pending_backups") {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surface,
                             border = hairlineBorder,
+                            tonalElevation = 0.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column {
@@ -298,21 +308,22 @@ fun TransferQueueScreen(
                 if (!hasActiveOrFailed && totalAttentionCount == 0 && completedRestores.isEmpty() && completedRuns.isEmpty()) {
                     item(key = "queue_empty_hint") {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surface,
                             border = hairlineBorder,
+                            tonalElevation = 0.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.padding(24.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CloudDone,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(32.dp)
+                                VaultTintedIconBox(
+                                    icon = Icons.Rounded.CloudDone,
+                                    boxSize = 52.dp,
+                                    cornerRadius = 16.dp,
+                                    iconSize = 26.dp
                                 )
                                 Text(
                                     text = "No queued transfers",
@@ -332,7 +343,7 @@ fun TransferQueueScreen(
                 // 5. Completed Restores
                 if (completedRestores.isNotEmpty()) {
                     item(key = "hdr_completed_restores") {
-                        SectionLabel("Completed restores")
+                        VaultSectionTitle("Completed restores")
                     }
                     itemsIndexed(completedRestores, key = { _, item -> "done_rest_${item.backupId}" }) { idx, item ->
                         CompletedRowCard(
@@ -342,7 +353,9 @@ fun TransferQueueScreen(
                             trailingContent = {
                                 IconButton(
                                     onClick = { onDismissRestore(item) },
-                                    modifier = Modifier.testTag("tq_clear_restore_${item.backupId}")
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("tq_clear_restore_${item.backupId}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
@@ -359,7 +372,7 @@ fun TransferQueueScreen(
                 // 6. Completed Backups
                 if (completedRuns.isNotEmpty()) {
                     item(key = "hdr_completed_backups") {
-                        SectionLabel("Completed backups")
+                        VaultSectionTitle("Completed backups")
                     }
                     itemsIndexed(completedRuns, key = { _, run -> "done_run_${run.backupId}" }) { idx, run ->
                         CompletedRowCard(
@@ -393,23 +406,12 @@ fun TransferQueueScreen(
 }
 
 @Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 4.dp)
-    )
-}
-
-@Composable
 private fun ActiveTransferSpeedCard(
     state: CloudBackupProgressState,
     samples: List<Float>,
     queuedCount: Int,
     hasActiveOrFailed: Boolean,
-    border: BorderStroke,
+    border: BorderStroke?,
     onTogglePause: () -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
@@ -444,16 +446,17 @@ private fun ActiveTransferSpeedCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
         border = border,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("transfer_queue_speed_card")
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.padding(16.dp)
+            modifier = Modifier.padding(18.dp)
         ) {
             // Speed Header
             Row(
@@ -463,26 +466,18 @@ private fun ActiveTransferSpeedCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.14f))
-                    ) {
-                        Icon(
-                            imageVector = when {
-                                isFailed -> Icons.Rounded.ErrorOutline
-                                state.isRunning -> Icons.Rounded.Speed
-                                else -> Icons.Rounded.CloudDone
-                            },
-                            contentDescription = "Transfer speed",
-                            tint = accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    VaultTintedIconBox(
+                        icon = when {
+                            isFailed -> Icons.Rounded.ErrorOutline
+                            state.isRunning -> Icons.Rounded.Speed
+                            else -> Icons.Rounded.CloudDone
+                        },
+                        contentDescription = "Transfer speed",
+                        containerColor = accent.copy(alpha = 0.14f),
+                        tint = accent
+                    )
                     Column {
                         Text(
                             text = speedLabel,
@@ -665,7 +660,7 @@ private fun ActiveTransferSpeedCard(
                     if (isFailed) {
                         Button(
                             onClick = onRetry,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -677,7 +672,7 @@ private fun ActiveTransferSpeedCard(
                         }
                         OutlinedButton(
                             onClick = onDismissFailed,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -690,7 +685,7 @@ private fun ActiveTransferSpeedCard(
                     } else {
                         Button(
                             onClick = onTogglePause,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (state.isPaused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
                                 contentColor = if (state.isPaused) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer
@@ -713,7 +708,7 @@ private fun ActiveTransferSpeedCard(
                         }
                         OutlinedButton(
                             onClick = onCancel,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = MaterialTheme.colorScheme.error
                             ),
@@ -800,7 +795,9 @@ private fun PendingRestoreRow(
             }
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("tq_dismiss_restore_${entry.backupId}")
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("tq_dismiss_restore_${entry.backupId}")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -873,7 +870,9 @@ private fun PendingBackupRow(
             }
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("tq_dismiss_run_${run.backupId}")
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("tq_dismiss_run_${run.backupId}")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -901,31 +900,31 @@ private fun PendingBackupRow(
 private fun CompletedRowCard(
     title: String,
     subtitle: String,
-    border: BorderStroke,
+    border: BorderStroke?,
     trailingContent: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
         border = border,
+        tonalElevation = 0.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.CheckCircle,
-                contentDescription = null,
-                tint = MintSuccess,
-                modifier = Modifier.size(20.dp)
+            VaultTintedIconBox(
+                icon = Icons.Rounded.CheckCircle,
+                containerColor = MintSuccess.copy(alpha = 0.14f),
+                tint = MintSuccess
             )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

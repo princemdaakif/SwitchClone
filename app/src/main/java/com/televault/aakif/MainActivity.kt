@@ -43,16 +43,23 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -63,6 +70,7 @@ import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -97,6 +105,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -125,7 +135,10 @@ import com.televault.aakif.ui.MainViewModel
 import com.televault.aakif.ui.components.GlobalFloatingTransferBar
 import com.televault.aakif.ui.components.GoogleAccountPopupDialog
 import com.televault.aakif.ui.components.InAppUpdatePopupDialog
+import com.televault.aakif.ui.components.VaultGroupedCard
+import com.televault.aakif.ui.components.VaultTintedIconBox
 import com.televault.aakif.ui.components.computeStorageBreakdown
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.screens.ActiveMediaViewer
 import com.televault.aakif.ui.screens.AppLockScreen
 import com.televault.aakif.ui.screens.ArchiveViewerDialog
@@ -394,6 +407,7 @@ private fun TeleVaultAppRoot(
     var filesInitialSource by remember { mutableStateOf<FileManagerSource?>(null) }
     var filesInitialCategory by remember { mutableStateOf<FileCategoryFilter?>(null) }
     var filesNavNonce by remember { mutableIntStateOf(0) }
+    var openSettingsCacheCleanerNonce by remember { mutableIntStateOf(0) }
 
     val launchCloudBackupOrPrompt: (Uri?) -> Unit = { rawUri ->
         if (!settings.telegramLinked) {
@@ -598,13 +612,30 @@ private fun TeleVaultAppRoot(
             },
             onOpenFreeUpSpace = {
                 showAccountPopup = false
-                navigateToTopLevel(RoutePhotos)
+                navController.navigate(RoutePhotos) {
+                    launchSingleTop = true
+                }
+            },
+            onOpenCacheCleaner = {
+                showAccountPopup = false
+                openSettingsCacheCleanerNonce += 1
+                navController.navigate(RouteSettings) {
+                    launchSingleTop = true
+                }
             },
             onOpenSettings = {
                 showAccountPopup = false
                 navController.navigate(RouteSettings) {
                     launchSingleTop = true
                 }
+            },
+            onSwitchAccount = {
+                showAccountPopup = false
+                showTelegramConnectDialog = true
+            },
+            onSignOut = {
+                showAccountPopup = false
+                viewModel.unlinkTelegramAccount()
             },
             onDismiss = { showAccountPopup = false }
         )
@@ -900,108 +931,135 @@ private fun TeleVaultAppRoot(
         drawerState = drawerState,
         gesturesEnabled = isTopLevelRoute,
         drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.width(300.dp)) {
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = "TeleVault",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                NavigationDrawerItem(
-                    label = { Text("Home") },
-                    selected = currentDestination?.hasRoute(RouteHome::class) == true,
-                    icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        navigateToTopLevel(RouteHome)
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                )
-                NavigationDrawerItem(
-                    label = {
-                        Text(if (lockedCloudEntries.isNotEmpty() || lockedGalleryItems.isNotEmpty()) {
-                            "Locked Folder (${lockedCloudEntries.size + lockedGalleryItems.size})"
-                        } else "Locked Folder")
-                    },
-                    selected = currentDestination?.hasRoute(RouteLockedFolder::class) == true,
-                    icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        navController.navigate(RouteLockedFolder) { launchSingleTop = true }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).testTag("drawer_locked_folder")
-                )
-                NavigationDrawerItem(
-                    label = {
-                        Text(if (trashedCloudEntries.isNotEmpty()) "Trash (${trashedCloudEntries.size})" else "Trash (30 days)")
-                    },
-                    selected = currentDestination?.hasRoute(RouteTrash::class) == true,
-                    icon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        navController.navigate(RouteTrash) { launchSingleTop = true }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).testTag("drawer_trash")
-                )
-                NavigationDrawerItem(
-                    label = {
-                        Text(if (offlineCloudEntries.isNotEmpty()) "Offline Files (${offlineCloudEntries.size})" else "Offline Files")
-                    },
-                    selected = currentDestination?.hasRoute(RouteOffline::class) == true,
-                    icon = { Icon(Icons.Rounded.OfflinePin, contentDescription = null) },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        navController.navigate(RouteOffline) { launchSingleTop = true }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).testTag("drawer_offline_files")
-                )
-                NavigationDrawerItem(
-                    label = { Text("Cleaner (Duplicates & Large)") },
-                    selected = currentDestination?.hasRoute(RouteCleaner::class) == true,
-                    icon = { Icon(Icons.Rounded.CleaningServices, contentDescription = null) },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        viewModel.refreshCleanerScan()
-                        navController.navigate(RouteCleaner) { launchSingleTop = true }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).testTag("drawer_cleaner")
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                NavigationDrawerItem(
-                    label = {
-                        val activeBadge = if (cloudProgress.isRunning) 1 else 0
-                        val attentionCount = cloudBackupRuns.count { it.status == "FAILED" || it.status == "PAUSED" || it.status == "IN_PROGRESS" } +
-                            restoreQueueItems.count { it.status == com.televault.aakif.backup.TransferQueueStatus.FAILED || it.status == com.televault.aakif.backup.TransferQueueStatus.PAUSED }
-                        val total = maxOf(activeBadge, attentionCount)
-                        Text(if (total > 0) "Transfer Queue ($total)" else "Transfer Queue")
-                    },
-                    selected = currentDestination?.hasRoute(RouteTransferQueue::class) == true,
-                    icon = { Icon(Icons.Rounded.Speed, contentDescription = null) },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        navController.navigate(RouteTransferQueue) { launchSingleTop = true }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).testTag("drawer_transfer_queue")
-                )
-                NavigationDrawerItem(
-                    label = { Text("Settings") },
-                    selected = currentDestination?.hasRoute(RouteSettings::class) == true,
-                    icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        navController.navigate(RouteSettings) { launchSingleTop = true }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = "Unlimited via Telegram • Developed by: AAKIF",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
-                )
+            val activeTransferBadge = if (cloudProgress.isRunning) 1 else 0
+            val attentionTransferCount = cloudBackupRuns.count {
+                it.status == "FAILED" || it.status == "PAUSED" || it.status == "IN_PROGRESS"
+            } + restoreQueueItems.count {
+                it.status == com.televault.aakif.backup.TransferQueueStatus.FAILED ||
+                    it.status == com.televault.aakif.backup.TransferQueueStatus.PAUSED
+            }
+            val totalTransferBadge = maxOf(activeTransferBadge, attentionTransferCount)
+            val lockedTotal = lockedCloudEntries.size + lockedGalleryItems.size
+
+            ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.background,
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                modifier = Modifier.width(320.dp)
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                ) {
+                    Text(
+                        text = "TeleVault",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                    )
+
+                    VaultGroupedCard(cornerRadius = 22.dp) {
+                        TeleVaultDrawerRow(
+                            icon = Icons.Rounded.Home,
+                            title = "Home",
+                            selected = currentDestination?.hasRoute(RouteHome::class) == true,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navigateToTopLevel(RouteHome)
+                            }
+                        )
+                        DrawerCardDivider()
+                        TeleVaultDrawerRow(
+                            icon = Icons.Rounded.Lock,
+                            title = if (lockedTotal > 0) "Locked folder ($lockedTotal)" else "Locked folder",
+                            subtitle = "Private files",
+                            selected = currentDestination?.hasRoute(RouteLockedFolder::class) == true,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(RouteLockedFolder) { launchSingleTop = true }
+                            },
+                            testTag = "drawer_locked_folder"
+                        )
+                        DrawerCardDivider()
+                        TeleVaultDrawerRow(
+                            icon = Icons.Rounded.DeleteOutline,
+                            title = if (trashedCloudEntries.isNotEmpty()) "Trash (${trashedCloudEntries.size})" else "Trash",
+                            subtitle = "Kept for 30 days",
+                            selected = currentDestination?.hasRoute(RouteTrash::class) == true,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(RouteTrash) { launchSingleTop = true }
+                            },
+                            testTag = "drawer_trash"
+                        )
+                        DrawerCardDivider()
+                        TeleVaultDrawerRow(
+                            icon = Icons.Rounded.OfflinePin,
+                            title = if (offlineCloudEntries.isNotEmpty()) "Offline files (${offlineCloudEntries.size})" else "Offline files",
+                            subtitle = "Open without internet",
+                            selected = currentDestination?.hasRoute(RouteOffline::class) == true,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(RouteOffline) { launchSingleTop = true }
+                            },
+                            testTag = "drawer_offline_files"
+                        )
+                        DrawerCardDivider()
+                        TeleVaultDrawerRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            title = "Cleaner",
+                            subtitle = "Duplicates and large files",
+                            selected = currentDestination?.hasRoute(RouteCleaner::class) == true,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.refreshCleanerScan()
+                                navController.navigate(RouteCleaner) { launchSingleTop = true }
+                            },
+                            testTag = "drawer_cleaner"
+                        )
+                    }
+
+                    VaultGroupedCard(cornerRadius = 22.dp) {
+                        TeleVaultDrawerRow(
+                            icon = Icons.Rounded.SwapVert,
+                            title = if (totalTransferBadge > 0) "Transfer queue ($totalTransferBadge)" else "Transfer queue",
+                            subtitle = "Uploads and downloads",
+                            selected = currentDestination?.hasRoute(RouteTransferQueue::class) == true,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(RouteTransferQueue) { launchSingleTop = true }
+                            },
+                            testTag = "drawer_transfer_queue"
+                        )
+                        DrawerCardDivider()
+                        TeleVaultDrawerRow(
+                            icon = Icons.Rounded.Settings,
+                            title = "Settings",
+                            selected = currentDestination?.hasRoute(RouteSettings::class) == true,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(RouteSettings) { launchSingleTop = true }
+                            },
+                            testTag = "drawer_settings"
+                        )
+                    }
+
+                    Spacer(Modifier.weight(1f, fill = true))
+
+                    Text(
+                        text = "Developed by: AAKIF",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(vertical = 8.dp)
+                    )
+                }
             }
         }
     ) {
@@ -1045,42 +1103,51 @@ private fun TeleVaultAppRoot(
                     enter = slideInVertically(tween(animDuration)) { it } + fadeIn(tween(animDuration)),
                     exit = slideOutVertically(tween(animDuration)) { it } + fadeOut(tween(animDuration))
                 ) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 2.dp,
-                        modifier = Modifier.navigationBarsPadding()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
                     ) {
-                        topLevelNavItems.forEach { item ->
-                            val selected = currentDestination?.hierarchy?.any {
-                                it.hasRoute(item.route::class)
-                            } == true
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = {
-                                    if (!selected) navigateToTopLevel(item.route)
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = item.label
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = item.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                                ),
-                                modifier = Modifier.testTag(item.testTag)
-                            )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier.navigationBarsPadding()
+                        ) {
+                            topLevelNavItems.forEach { item ->
+                                val selected = currentDestination?.hierarchy?.any {
+                                    it.hasRoute(item.route::class)
+                                } == true
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        if (!selected) navigateToTopLevel(item.route)
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = item.label
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = item.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        indicatorColor = LocalAppDesignTokens.current.iconBoxBg
+                                    ),
+                                    modifier = Modifier.testTag(item.testTag)
+                                )
+                            }
                         }
                     }
                 }
@@ -1598,7 +1665,8 @@ private fun TeleVaultAppRoot(
                         onDismissUpdateInfo = { viewModel.clearAppUpdateInfo() },
                         onSaveVaultRecoveryKey = { secret, type -> viewModel.saveVaultRecoveryKey(secret, type) },
                         onExportMasterIndex = { secret -> viewModel.exportMasterIndexNow(secret) },
-                        onRestoreMasterIndex = { secret -> viewModel.restoreFromLocalMasterIndex(secret) }
+                        onRestoreMasterIndex = { secret -> viewModel.restoreFromLocalMasterIndex(secret) },
+                        openCacheCleanerNonce = openSettingsCacheCleanerNonce
                     )
                 }
 
@@ -1863,6 +1931,68 @@ private fun TeleVaultAppRoot(
                     }
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun DrawerCardDivider() {
+    HorizontalDivider(
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+        modifier = Modifier.padding(start = 70.dp, end = 16.dp)
+    )
+}
+
+@Composable
+private fun TeleVaultDrawerRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String? = null
+) {
+    val tokens = LocalAppDesignTokens.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 58.dp)
+            .background(if (selected) tokens.iconBoxBg.copy(alpha = 0.55f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .let { if (testTag != null) it.testTag(testTag) else it }
+    ) {
+        VaultTintedIconBox(
+            icon = icon,
+            containerColor = if (selected) MaterialTheme.colorScheme.primary else tokens.iconBoxBg,
+            tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
         )
     }
 }

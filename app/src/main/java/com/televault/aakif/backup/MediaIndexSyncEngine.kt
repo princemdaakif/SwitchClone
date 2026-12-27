@@ -41,10 +41,13 @@ object MediaIndexSyncEngine {
     ): Int = withContext(Dispatchers.IO) {
         val vaultDao = db.cloudVaultDao()
         val backupDao = db.cloudBackupDao()
+        vaultDao.deleteById(SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID)
+        backupDao.deleteBackupRun(SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID)
         val entries = linkedMapOf<String, CloudVaultEntryEntity>()
 
         // 1. Index local completed runs first
         for (run in localRuns) {
+            if (run.backupId == SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID) continue
             if (run.status != "COMPLETED" && run.status != "VERIFIED") continue
             val existing = vaultDao.getById(run.backupId)
             val parts = runCatching {
@@ -88,6 +91,7 @@ object MediaIndexSyncEngine {
 
         // 2. Overlay remote summaries from Telegram Saved Messages
         for (remote in remoteBackups) {
+            if (remote.backupId == SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID) continue
             val existing = entries[remote.backupId] ?: vaultDao.getById(remote.backupId)
             val seekChunks = SeekableChunkCrypto.buildFromParts(remote.parts)
             val fileName = remote.originalFileName.ifBlank {

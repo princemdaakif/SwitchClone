@@ -661,7 +661,7 @@ object DirectTelegramMtprotoManager {
             // Parse caption metadata and update local index checkpoint immediately
             val meta = SavedMessagesCaptionFormatter.parseCaptionMetadata(captionText)
             val bId = meta["BACKUP_ID"]
-            if (!bId.isNullOrBlank()) {
+            if (!bId.isNullOrBlank() && bId != SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID) {
                 val indexMap = readLocalIndex()
                 val rawCat = meta["CATEGORY"].orEmpty()
                 val catId = rawCat.substringAfterLast('(', "").substringBefore(')', "").ifBlank { rawCat }
@@ -774,6 +774,9 @@ object DirectTelegramMtprotoManager {
     ): Result<List<TelegramRemoteBackupSummary>> = runCatching {
         require(sessionString.isNotBlank()) { "Telegram account is not signed in." }
         val indexMap = readLocalIndex()
+        if (indexMap.remove(SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID) != null) {
+            writeLocalIndex(indexMap)
+        }
 
         // Reconcile with live Saved Messages history via MTProto with strict 15s metadata timeout
         // and 50-item batch checkpointing so UI & local index stay fast.
@@ -906,38 +909,45 @@ object DirectTelegramMtprotoManager {
         sessionString: String
     ): Result<DetectedMasterIndexInfo?> = runCatching {
         require(sessionString.isNotBlank()) { "Telegram account is not signed in." }
-        val reqJson = "{\"sessionString\":${json.encodeToString(sessionString)},\"limit\":100}"
-        val raw = invokeJsRpc("scanSavedMessagesHistory", reqJson, timeoutMs = 15_000L)
-        val arr = json.parseToJsonElement(raw).jsonArray
-        var newest: DetectedMasterIndexInfo? = null
-        for (el in arr) {
-            val item = el.jsonObject
-            val msgId = item["messageId"]?.jsonPrimitive?.longOrNull ?: continue
-            val caption = item["caption"]?.jsonPrimitive?.content.orEmpty()
-            val docName = item["fileName"]?.jsonPrimitive?.content.orEmpty()
-            val docSize = item["fileSize"]?.jsonPrimitive?.longOrNull ?: 0L
-            val msgDateSec = item["dateSec"]?.jsonPrimitive?.longOrNull ?: 0L
+        suspend fun parseCandidates(rawJson: String): DetectedMasterIndexInfo? {
+            val arr = json.parseToJsonElement(rawJson).jsonArray
+            var newest: DetectedMasterIndexInfo? = null
+            for (el in arr) {
+                val item = el.jsonObject
+                val msgId = item["messageId"]?.jsonPrimitive?.longOrNull ?: continue
+                val caption = item["caption"]?.jsonPrimitive?.content.orEmpty()
+                val docName = item["fileName"]?.jsonPrimitive?.content.orEmpty()
+                val docSize = item["fileSize"]?.jsonPrimitive?.longOrNull ?: 0L
+                val msgDateSec = item["dateSec"]?.jsonPrimitive?.longOrNull ?: 0L
 
-            val isMasterIndex = caption.contains(SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID) ||
-                caption.contains("TELEVAULT_MASTER_INDEX") ||
-                docName.endsWith(".tvidx", ignoreCase = true)
-            if (!isMasterIndex) continue
+                val isMasterIndex = caption.contains(SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID) ||
+                    caption.contains("TELEVAULT_MASTER_INDEX") ||
+                    docName.endsWith(".tvidx", ignoreCase = true)
+                if (!isMasterIndex) continue
 
-            val meta = SavedMessagesCaptionFormatter.parseCaptionMetadata(caption)
-            val candidate = DetectedMasterIndexInfo(
-                messageId = msgId,
-                fileId = "msg_$msgId",
-                fileName = docName.ifBlank { "televault_master_index.tvidx" },
-                fileSize = meta["FILE_SIZE"]?.toLongOrNull() ?: docSize,
-                timestampMillis = msgDateSec * 1000L,
-                entryCount = meta["ENTRY_COUNT"]?.toIntOrNull() ?: 0,
-                deviceId = meta["DEVICE_ID"].orEmpty()
-            )
-            if (newest == null || candidate.messageId > newest.messageId) {
-                newest = candidate
+                val meta = SavedMessagesCaptionFormatter.parseCaptionMetadata(caption)
+                val candidate = DetectedMasterIndexInfo(
+                    messageId = msgId,
+                    fileId = "msg_$msgId",
+                    fileName = docName.ifBlank { "televault_master_index.tvidx" },
+                    fileSize = meta["FILE_SIZE"]?.toLongOrNull()?.takeIf { it > 0L } ?: docSize,
+                    timestampMillis = msgDateSec * 1000L,
+                    entryCount = meta["ENTRY_COUNT"]?.toIntOrNull() ?: 0,
+                    deviceId = meta["DEVICE_ID"].orEmpty()
+                )
+                if (newest == null || candidate.messageId > newest.messageId) {
+                    newest = candidate
+                }
             }
+            return newest
         }
-        newest
+
+        val recentReq = "{\"sessionString\":${json.encodeToString(sessionString)},\"limit\":100}"
+        val recentBest = parseCandidates(invokeJsRpc("scanSavedMessagesHistory", recentReq, timeoutMs = 15_000L))
+        if (recentBest != null) return@runCatching recentBest
+
+        val queryReq = "{\"sessionString\":${json.encodeToString(sessionString)},\"limit\":25,\"query\":\"TV_MASTER_INDEX\"}"
+        parseCandidates(invokeJsRpc("scanSavedMessagesHistory", queryReq, timeoutMs = 15_000L))
     }
 
     suspend fun searchSavedMessagesByBackupId(

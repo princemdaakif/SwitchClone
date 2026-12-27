@@ -128,7 +128,9 @@ object MasterIndexRecoveryEngine {
             val folders = vaultDao.getFoldersList().map {
                 MasterIndexFolderRecord(it.folderPath, it.displayName, it.parentPath, it.createdAtMillis)
             }
-            val entries = vaultDao.getActiveEntriesList().map {
+            val entries = vaultDao.getActiveEntriesList()
+                .filter { it.backupId != SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID && it.backupId.isNotBlank() }
+                .map {
                 MasterIndexEntryRecord(
                     backupId = it.backupId,
                     originalFileName = it.originalFileName,
@@ -156,12 +158,13 @@ object MasterIndexRecoveryEngine {
             )
             val plain = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
             val encoded = compressAndEncryptPayload(plain, recoverySecret)
+            check(encoded.isNotEmpty()) { "Encrypted index payload was empty." }
 
             val out = getLocalIndexFile(context)
             val tmp = File(out.parentFile, "${out.name}.tmp")
             tmp.writeBytes(encoded)
             if (out.exists()) out.delete()
-            check(tmp.renameTo(out)) { "Atomic index save failed." }
+            check(tmp.renameTo(out) && out.length() > 0L) { "Atomic index save failed." }
             DiagnosticLogBuffer.info("INDEX", "EXPORT_OK", "Exported compressed index (${entries.size} entries, ${encoded.size} bytes)")
             out
         }.onFailure { err ->
@@ -186,9 +189,12 @@ object MasterIndexRecoveryEngine {
                     }
                 )
             }
-            if (payload.entries.isNotEmpty()) {
+            val validEntries = payload.entries.filter {
+                it.backupId.isNotBlank() && it.backupId != SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID
+            }
+            if (validEntries.isNotEmpty()) {
                 vaultDao.upsertAll(
-                    payload.entries.map {
+                    validEntries.map {
                         CloudVaultEntryEntity(
                             backupId = it.backupId,
                             originalFileName = it.originalFileName,
@@ -212,8 +218,8 @@ object MasterIndexRecoveryEngine {
                     }
                 )
             }
-            DiagnosticLogBuffer.info("INDEX", "IMPORT_OK", "Imported ${payload.entries.size} entries")
-            payload.entries.size
+            DiagnosticLogBuffer.info("INDEX", "IMPORT_OK", "Imported ${validEntries.size} entries")
+            validEntries.size
         }.onFailure { err ->
             DiagnosticLogBuffer.error("INDEX", "IMPORT_ERR", err.message ?: "Master index import failed")
         }

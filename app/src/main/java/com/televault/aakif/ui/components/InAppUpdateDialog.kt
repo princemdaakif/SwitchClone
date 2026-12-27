@@ -72,21 +72,16 @@ fun InAppUpdatePopupDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
+        shape = RoundedCornerShape(24.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
         icon = {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SystemUpdate,
-                    contentDescription = "App update",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
+            VaultTintedIconBox(
+                icon = Icons.Rounded.SystemUpdate,
+                contentDescription = "App update",
+                boxSize = 54.dp,
+                cornerRadius = 16.dp,
+                iconSize = 28.dp
+            )
         },
         title = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -143,8 +138,8 @@ fun InAppUpdatePopupDialog(
 
                     // What's New section
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.background,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -290,6 +285,7 @@ fun InAppUpdatePopupDialog(
             if (update.hasUpdate) {
                 Button(
                     enabled = !isBusy,
+                    shape = RoundedCornerShape(999.dp),
                     onClick = {
                         if (update.isDirectApk) {
                             onUpdateNow()

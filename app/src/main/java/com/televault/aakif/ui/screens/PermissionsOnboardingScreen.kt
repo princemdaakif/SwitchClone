@@ -10,6 +10,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -101,6 +104,8 @@ import com.televault.aakif.backup.TelegramMtprotoAuthUiState
 import com.televault.aakif.permissions.PermissionGroupId
 import com.televault.aakif.permissions.PermissionItemUi
 import com.televault.aakif.permissions.PermissionManager
+import com.televault.aakif.ui.components.VaultTintedIconBox
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
 
@@ -225,6 +230,7 @@ fun PermissionsOnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 560.dp)
+                .imePadding()
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             if (step > 0) {
@@ -360,9 +366,9 @@ private fun IntroWalkthroughSlides(
     val slides = remember {
         listOf(
             IntroSlideData(
-                title = "100% Safe & Private",
-                body = "All your photos, apps, and files are encrypted and stored strictly inside your own Telegram account (Saved Messages). No third-party servers. Even the developer cannot access your data.",
-                badge = "ZERO-KNOWLEDGE VAULT",
+                title = "Encrypted on Your Phone",
+                body = "Encrypted on your phone, stored in your Telegram account (Saved Messages). Even the developer cannot read your backed-up files.",
+                badge = "ENCRYPTED TELEGRAM VAULT",
                 icon = Icons.Rounded.VerifiedUser,
                 isPrimaryTrustSlide = true
             ),
@@ -1151,6 +1157,7 @@ private fun SimplePermissionRow(
     onClick: () -> Unit,
     isOptional: Boolean = false
 ) {
+    val tokens = LocalAppDesignTokens.current
     val haptics = LocalHapticFeedback.current
     var previousGranted by remember { mutableStateOf(granted) }
     LaunchedEffect(granted) {
@@ -1161,38 +1168,37 @@ private fun SimplePermissionRow(
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        tonalElevation = 0.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (granted) MintSuccess.copy(alpha = 0.14f)
-                        else MaterialTheme.colorScheme.primaryContainer
-                    )
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = title,
-                    tint = if (granted) MintSuccess else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
+            VaultTintedIconBox(
+                icon = icon,
+                contentDescription = title,
+                containerColor = if (granted) MintSuccess.copy(alpha = 0.14f) else tokens.iconBoxBg,
+                tint = if (granted) MintSuccess else MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
             if (granted) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
@@ -1201,7 +1207,7 @@ private fun SimplePermissionRow(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = "Allowed ✓",
@@ -1213,15 +1219,20 @@ private fun SimplePermissionRow(
                     }
                 }
             } else if (isOptional) {
-                TextButton(onClick = onClick) {
-                    Text(actionLabel, maxLines = 1)
+                TextButton(
+                    onClick = onClick,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(actionLabel, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             } else {
                 OutlinedButton(
                     onClick = onClick,
-                    shape = RoundedCornerShape(999.dp)
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text(actionLabel, fontWeight = FontWeight.SemiBold)
+                    Text(actionLabel, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +24,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -93,7 +96,10 @@ import com.televault.aakif.backup.UnifiedAppBackupCandidate
 import com.televault.aakif.data.model.WhatsAppBackupSchedule
 import com.televault.aakif.ui.components.CloudLiveProgressBanner
 import com.televault.aakif.ui.components.GoogleSearchAvatarTopBar
+import com.televault.aakif.ui.components.VaultSectionTitle
+import com.televault.aakif.ui.components.VaultTintedIconBox
 import com.televault.aakif.ui.theme.AmberBadge
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
 import kotlinx.coroutines.Dispatchers
@@ -319,9 +325,12 @@ fun DeviceBackupSimpleScreen(
 
                 // 1. Compact Device Snapshot Card
                 item(key = "backup_hero") {
+                    val tokens = LocalAppDesignTokens.current
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                        tonalElevation = 0.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -329,23 +338,14 @@ fun DeviceBackupSimpleScreen(
                             modifier = Modifier.padding(18.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(46.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (lastBackupTimestampMillis > 0L) MintSuccess.copy(alpha = 0.16f)
-                                            else MaterialTheme.colorScheme.primaryContainer
-                                        )
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PhoneAndroid,
-                                        contentDescription = null,
-                                        tint = if (lastBackupTimestampMillis > 0L) MintSuccess else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
+                                VaultTintedIconBox(
+                                    icon = Icons.Rounded.PhoneAndroid,
+                                    containerColor = if (lastBackupTimestampMillis > 0L) MintSuccess.copy(alpha = 0.14f) else tokens.iconBoxBg,
+                                    tint = if (lastBackupTimestampMillis > 0L) MintSuccess else MaterialTheme.colorScheme.primary,
+                                    boxSize = 46.dp,
+                                    cornerRadius = 14.dp,
+                                    iconSize = 24.dp
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -357,7 +357,7 @@ fun DeviceBackupSimpleScreen(
                                         text = if (lastBackupTimestampMillis > 0L) {
                                             "Last backed up • ${Formatters.formatTimestamp(lastBackupTimestampMillis)}"
                                         } else {
-                                            "Encrypted & Private in Saved Messages"
+                                            "Encrypted on phone, stored in Telegram"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -412,10 +412,12 @@ fun DeviceBackupSimpleScreen(
 
                 // 2. Unified Apps & WhatsApp Backup Card (clean & compact!)
                 item(key = "unified_apps_backup_card") {
+                    val tokens = LocalAppDesignTokens.current
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(22.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 2.dp,
+                        border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                        tonalElevation = 0.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("unified_apps_backup_card")
@@ -425,20 +427,12 @@ fun DeviceBackupSimpleScreen(
                             modifier = Modifier.padding(18.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primaryContainer)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Apps,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
+                                VaultTintedIconBox(
+                                    icon = Icons.Rounded.Apps,
+                                    boxSize = 44.dp,
+                                    cornerRadius = 12.dp,
+                                    iconSize = 22.dp
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -531,17 +525,19 @@ fun DeviceBackupSimpleScreen(
                 val customFolderTargets = appDataTargets.filter { it.treeUri.isNotBlank() || it.packageName.isBlank() }
                 if (customFolderTargets.isNotEmpty()) {
                     items(customFolderTargets, key = { "folder_${it.id}" }) { target ->
+                        val tokens = LocalAppDesignTokens.current
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp,
+                            border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                            tonalElevation = 0.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Icon(Icons.Rounded.Folder, contentDescription = target.label, tint = MaterialTheme.colorScheme.primary)
+                                VaultTintedIconBox(icon = Icons.Rounded.Folder, contentDescription = target.label)
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(target.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -553,12 +549,16 @@ fun DeviceBackupSimpleScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = {
-                                    if (telegramLinked) onBackupAppDataTarget(target) else onConnectTelegramClick()
-                                }) {
+                                IconButton(
+                                    onClick = { if (telegramLinked) onBackupAppDataTarget(target) else onConnectTelegramClick() },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
                                     Icon(Icons.Rounded.CloudUpload, contentDescription = "Back up ${target.label}", tint = MaterialTheme.colorScheme.primary)
                                 }
-                                IconButton(onClick = { onRemoveAppDataTarget(target.id) }) {
+                                IconButton(
+                                    onClick = { onRemoveAppDataTarget(target.id) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove ${target.label}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -568,21 +568,17 @@ fun DeviceBackupSimpleScreen(
 
                 // 3. Clean Category Toggles
                 item(key = "backup_toggles_card") {
-                    Text(
-                        text = "What to back up",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                    Spacer(Modifier.height(6.dp))
+                    val tokens = LocalAppDesignTokens.current
+                    VaultSectionTitle(title = "What to back up")
+                    Spacer(Modifier.height(8.dp))
                     Surface(
                         shape = RoundedCornerShape(22.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp,
+                        border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                        tonalElevation = 0.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                             BackupToggleItem(
                                 icon = Icons.Rounded.CloudDone,
                                 title = "Photos & Videos",
@@ -590,7 +586,7 @@ fun DeviceBackupSimpleScreen(
                                 checked = mediaEnabled,
                                 onCheckedChange = { onToggleGroup(mediaCats, it) }
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), modifier = Modifier.padding(start = 54.dp))
                             BackupToggleItem(
                                 icon = Icons.Rounded.Apps,
                                 title = "Apps",
@@ -598,7 +594,7 @@ fun DeviceBackupSimpleScreen(
                                 checked = appsEnabled,
                                 onCheckedChange = { onToggleGroup(appCats, it) }
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), modifier = Modifier.padding(start = 54.dp))
                             BackupToggleItem(
                                 icon = Icons.Rounded.Settings,
                                 title = "System Settings",
@@ -606,7 +602,7 @@ fun DeviceBackupSimpleScreen(
                                 checked = systemEnabled,
                                 onCheckedChange = { onToggleGroup(systemCats, it) }
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), modifier = Modifier.padding(start = 54.dp))
                             BackupToggleItem(
                                 icon = Icons.Rounded.Contacts,
                                 title = "Contacts & Logs",
@@ -634,6 +630,8 @@ fun DeviceBackupSimpleScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp)
             ) {
@@ -831,6 +829,7 @@ fun DeviceBackupSimpleScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp)
             ) {
@@ -970,13 +969,13 @@ private fun BackupToggleItem(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp)
+            .heightIn(min = 58.dp)
+            .padding(vertical = 8.dp)
     ) {
-        Icon(
-            imageVector = icon,
+        VaultTintedIconBox(
+            icon = icon,
             contentDescription = title,
-            tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp)
+            tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {

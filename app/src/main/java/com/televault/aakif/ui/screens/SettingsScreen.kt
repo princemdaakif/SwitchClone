@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,8 +24,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -36,7 +40,9 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DataSaverOn
@@ -96,8 +102,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -112,12 +117,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.televault.aakif.BuildConfig
 import com.televault.aakif.backup.BackupScheduleMode
+import com.televault.aakif.backup.CacheCategory
 import com.televault.aakif.backup.DiagnosticLogBuffer
 import com.televault.aakif.backup.ShizukuEngineStatus
 import com.televault.aakif.backup.TelegramChunkPreset
 import com.televault.aakif.data.local.AppSettings
 import com.televault.aakif.data.model.AppLanguage
-import com.televault.aakif.backup.CacheCategory
 import com.televault.aakif.data.model.CacheLimitPreset
 import com.televault.aakif.data.model.NetworkPerformanceMode
 import com.televault.aakif.data.model.PhotoBackupSchedule
@@ -126,8 +131,11 @@ import com.televault.aakif.data.model.ThemeMode
 import com.televault.aakif.permissions.PermissionManager
 import com.televault.aakif.ui.components.StorageBreakdown
 import com.televault.aakif.ui.components.StorageBreakdownChart
+import com.televault.aakif.ui.components.VaultGroupedCard
+import com.televault.aakif.ui.components.VaultTintedIconBox
 import com.televault.aakif.ui.theme.BrandBlue
 import com.televault.aakif.ui.theme.BrandSky
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.AppUpdateInfo
 import com.televault.aakif.util.Formatters
@@ -212,9 +220,11 @@ fun SettingsScreen(
     onExportMasterIndex: (secret: String) -> Unit = {},
     onRestoreMasterIndex: (secret: String) -> Unit = {},
     storageBreakdown: StorageBreakdown = StorageBreakdown(backupsBytes = localBackupBytes),
-    onOpenAutoBackupSchedule: () -> Unit = {}
+    onOpenAutoBackupSchedule: () -> Unit = {},
+    openCacheCleanerNonce: Int = 0
 ) {
     val context = LocalContext.current
+    val tokens = LocalAppDesignTokens.current
     val pickUpdateApkLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -234,6 +244,12 @@ fun SettingsScreen(
     var showResetDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { onRefreshStorage() }
+    LaunchedEffect(openCacheCleanerNonce) {
+        if (openCacheCleanerNonce > 0) {
+            onRefreshStorage()
+            activeSheet = ActiveSettingsSheet.CACHE_CLEANER
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -438,13 +454,15 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 28.dp)
                 ) {
                     Text("Engine & Diagnostics", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -464,8 +482,8 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(14.dp),
+                        color = tokens.iconBoxBg.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 120.dp, max = 220.dp)
@@ -487,7 +505,7 @@ fun SettingsScreen(
                     ) {
                         OutlinedButton(
                             onClick = { clipboard.setText(AnnotatedString(exportedLogText)) },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -502,7 +520,7 @@ fun SettingsScreen(
                                 }
                                 context.startActivity(Intent.createChooser(sendIntent, "Export Diagnostics Log"))
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -520,7 +538,7 @@ fun SettingsScreen(
                     }
                     Button(
                         onClick = { activeSheet = null },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     ) { Text("Close") }
                 }
@@ -537,6 +555,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 28.dp)
                         .testTag("cache_cleaner_sheet")
@@ -561,14 +580,14 @@ fun SettingsScreen(
                     }
 
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(18.dp),
+                        color = tokens.iconBoxBg,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                         ) {
                             Column {
                                 Text(
@@ -583,11 +602,10 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.CleaningServices,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp)
+                            VaultTintedIconBox(
+                                icon = Icons.Rounded.CleaningServices,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                boxSize = 44.dp
                             )
                         }
                     }
@@ -632,8 +650,9 @@ fun SettingsScreen(
 
                     rows.forEach { row ->
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -674,7 +693,7 @@ fun SettingsScreen(
                     ) {
                         OutlinedButton(
                             onClick = { activeSheet = null },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -684,7 +703,7 @@ fun SettingsScreen(
                                 onClearCacheCategory(CacheCategory.ALL)
                             },
                             enabled = totalKnown > 0L,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .weight(1.3f)
                                 .heightIn(min = 48.dp)
@@ -746,7 +765,7 @@ fun SettingsScreen(
                 .widthIn(max = 760.dp)
                 .statusBarsPadding()
         ) {
-            // Material 3 Large Clean Header
+            // Clean Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -759,83 +778,112 @@ fun SettingsScreen(
                 ) {
                     Icon(
                         imageVector = if (onBack != null) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Security,
-                        contentDescription = if (onBack != null) "Back" else "Permissions"
+                        contentDescription = if (onBack != null) "Back" else "Permissions",
+                        tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
                 Text(
                     text = "Settings",
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f).padding(start = 4.dp)
                 )
             }
 
             // Rounded Pill Search Bar
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search settings") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
+            Surface(
                 shape = RoundedCornerShape(999.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                    unfocusedBorderColor = Color.Transparent
-                ),
+                color = MaterialTheme.colorScheme.surface,
+                border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                tonalElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .testTag("settings_search_input")
-            )
+                    .heightIn(min = 52.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Search settings",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search settings",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_search_input")
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // TOP ACCOUNT PROFILE CARD
-                if (matches("account", "telegram", "profile", "switch", "sign out", "cloud", "private")) {
+                if (matches("account", "telegram", "profile", "switch", "sign out", "cloud", "encrypted")) {
                     item(key = "account_profile_card") {
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            tonalElevation = 1.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        VaultGroupedCard(cornerRadius = 22.dp) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                                 modifier = Modifier.padding(18.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(54.dp)
-                                            .clip(CircleShape)
-                                            .background(Brush.linearGradient(listOf(BrandBlue, BrandSky)))
-                                    ) {
-                                        Text(
-                                            text = initials,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White
-                                        )
-                                    }
+                                    VaultTintedIconBox(
+                                        icon = if (settings.telegramLinked) Icons.Rounded.Cloud else Icons.Rounded.CloudOff,
+                                        boxSize = 48.dp,
+                                        cornerRadius = 14.dp,
+                                        iconSize = 24.dp
+                                    )
                                     Spacer(Modifier.width(14.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = displayName,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -864,12 +912,13 @@ fun SettingsScreen(
                                         }
                                         Surface(
                                             shape = RoundedCornerShape(999.dp),
-                                            color = MintSuccess.copy(alpha = 0.14f)
+                                            color = tokens.iconBoxBg,
+                                            modifier = Modifier.padding(top = 4.dp)
                                         ) {
                                             Text(
-                                                text = "Unlimited Cloud • 100% Private",
+                                                text = "Encrypted on your phone, stored in your Telegram account",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MintSuccess,
+                                                color = MaterialTheme.colorScheme.primary,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                             )
@@ -885,7 +934,7 @@ fun SettingsScreen(
                                         ) {
                                             Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Switch Account", maxLines = 1)
+                                            Text("Switch account", maxLines = 1)
                                         }
                                         OutlinedButton(
                                             onClick = onSignOutTelegram,
@@ -895,7 +944,7 @@ fun SettingsScreen(
                                         ) {
                                             Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Sign Out", maxLines = 1)
+                                            Text("Sign out", maxLines = 1)
                                         }
                                     } else {
                                         Button(
@@ -903,7 +952,7 @@ fun SettingsScreen(
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_sign_in_telegram")
                                         ) {
-                                            Text("Sign In with Telegram", fontWeight = FontWeight.SemiBold)
+                                            Text("Sign in with Telegram", fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }
@@ -912,62 +961,62 @@ fun SettingsScreen(
                     }
                 }
 
-                // 1. BACKUP & SYNC
-                if (matches("backup", "sync", "schedule", "apps", "whatsapp", "photo", "wifi", "incremental", "alert", "notification")) {
+                // 1. BACKUP AND SYNC
+                if (matches("backup", "sync", "schedule", "apps", "whatsapp", "photo", "wifi", "incremental", "changed", "alert", "notification")) {
                     item(key = "group_backup_sync") {
                         Column {
-                            M3SettingsGroupHeader("Backup & Sync")
+                            M3SettingsGroupHeader("Backup and sync")
                             M3SettingsGroupCard {
                                 val scheduleSummary = if (settings.cloudScheduleMode == BackupScheduleMode.OFF) {
-                                    "Manual only • Tap to customize daily time"
+                                    "Manual only • Tap to set daily time"
                                 } else {
                                     "${settings.cloudScheduleMode.label} around ${formatScheduleTime(settings.cloudScheduleHour, settings.cloudScheduleMinute)}"
                                 }
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Schedule,
-                                    title = "Auto-Backup Schedule",
+                                    title = "Auto backup schedule",
                                     subtitle = scheduleSummary,
-                                    trailingText = if (settings.cloudScheduleMode == BackupScheduleMode.OFF) "Off" else "Active",
+                                    trailingText = if (settings.cloudScheduleMode == BackupScheduleMode.OFF) "Off" else "On",
                                     onClick = onOpenAutoBackupSchedule,
                                     modifier = Modifier.testTag("settings_open_auto_backup_schedule")
                                 )
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Apps,
-                                    title = "Selected Apps & Folders",
-                                    subtitle = "Manage WhatsApp, installed apps & custom folders",
+                                    title = "Selected apps and folders",
+                                    subtitle = "WhatsApp, installed apps and custom folders",
                                     onClick = onOpenBackupCenter,
                                     modifier = Modifier.testTag("settings_open_backup_center")
                                 )
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.PhotoLibrary,
-                                    title = "Daily Photo Auto-Backup",
-                                    subtitle = "Background sync for Camera & Screenshots",
+                                    title = "Daily photo backup",
+                                    subtitle = "Background sync for Camera and Screenshots",
                                     trailingText = settings.photoBackupSchedule.label,
                                     onClick = { activeSheet = ActiveSettingsSheet.PHOTO_SCHEDULE }
                                 )
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.Wifi,
-                                    title = "Wi-Fi Only Cloud Backups",
-                                    subtitle = "Pause large scheduled uploads on cellular data",
+                                    title = "Wi-Fi only backup",
+                                    subtitle = "Pause large scheduled uploads on mobile data",
                                     checked = settings.cloudWifiOnly,
                                     onCheckedChange = onUpdateCloudWifiOnly
                                 )
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.Sync,
-                                    title = "Incremental & Deduplicated Upload",
-                                    subtitle = "Skip unchanged files already stored in Telegram",
+                                    title = "Upload only changed files",
+                                    subtitle = "Skip unchanged files already in Telegram",
                                     checked = settings.cloudIncrementalEnabled,
                                     onCheckedChange = onUpdateCloudIncremental
                                 )
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.NotificationsActive,
-                                    title = "Backup Status Alerts",
-                                    subtitle = "Notify when background backups finish or need attention",
+                                    title = "Backup alerts",
+                                    subtitle = "Notify when background backups finish",
                                     checked = settings.backupNotificationsEnabled,
                                     onCheckedChange = onUpdateBackupNotifications
                                 )
@@ -976,28 +1025,38 @@ fun SettingsScreen(
                     }
                 }
 
-                // 2. SECURITY & PRIVACY
-                if (matches("security", "privacy", "vault", "recovery", "key", "password", "pin", "lock", "biometric", "fingerprint", "preview")) {
+                // 2. SECURITY AND PRIVACY
+                if (matches("security", "privacy", "vault", "recovery", "key", "password", "pin", "lock", "biometric", "fingerprint", "preview", "encrypted")) {
                     item(key = "group_security_privacy") {
                         Column {
-                            M3SettingsGroupHeader("Security & Privacy")
+                            M3SettingsGroupHeader("Security and privacy")
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
-                                color = MintSuccess.copy(alpha = 0.10f),
+                                color = tokens.iconBoxBg,
+                                border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 8.dp)
+                                    .padding(bottom = 10.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                                 ) {
-                                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = MintSuccess, modifier = Modifier.size(22.dp))
+                                    VaultTintedIconBox(
+                                        icon = Icons.Rounded.VerifiedUser,
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
                                     Spacer(Modifier.width(12.dp))
                                     Column {
-                                        Text("100% Your Telegram Account", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MintSuccess)
                                         Text(
-                                            text = "Files are AES-256-GCM encrypted on-device before reaching Saved Messages. Zero third-party servers.",
+                                            text = "Encrypted on your phone, stored in your Telegram account",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Backups are encrypted with AES-256-GCM before upload to your Telegram Saved Messages.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1007,22 +1066,22 @@ fun SettingsScreen(
                             M3SettingsGroupCard {
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Key,
-                                    title = "Vault Recovery Key",
+                                    title = "Vault recovery key",
                                     subtitle = if (settings.vaultRecoveryConfigured) {
                                         val modeLabel = if (settings.vaultRecoveryType == "PHRASE_12") "12-word phrase" else "Vault password"
-                                        "$modeLabel saved securely for this account"
+                                        "$modeLabel saved for this account"
                                     } else {
-                                        "Set a Vault Password or 12-word phrase"
+                                        "Set a vault password or 12-word phrase"
                                     },
-                                    trailingText = if (settings.vaultRecoveryConfigured) "Active" else "Set Up",
+                                    trailingText = if (settings.vaultRecoveryConfigured) "Active" else "Set up",
                                     onClick = { activeSheet = ActiveSettingsSheet.RECOVERY_KEY },
                                     modifier = Modifier.testTag("settings_vault_recovery_row")
                                 )
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.Lock,
-                                    title = "App Lock Protection",
-                                    subtitle = if (settings.hasPinConfigured) "Require PIN when opening TeleVault (off by default)" else "Tap to configure launch PIN",
+                                    title = "App lock",
+                                    subtitle = if (settings.hasPinConfigured) "Require PIN when opening TeleVault" else "Tap to set launch PIN",
                                     checked = settings.appLockEnabled,
                                     onCheckedChange = { wantEnable ->
                                         if (wantEnable && !settings.hasPinConfigured) showPinDialog = true
@@ -1033,24 +1092,24 @@ fun SettingsScreen(
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Security,
-                                    title = if (settings.hasPinConfigured) "Change App Lock PIN" else "Set App Lock PIN",
-                                    subtitle = "PBKDF2-HMAC-SHA256 PIN lock (120k)",
+                                    title = if (settings.hasPinConfigured) "App lock PIN" else "Set app lock PIN",
+                                    subtitle = "PBKDF2-HMAC-SHA256 PIN protection",
                                     onClick = { showPinDialog = true },
                                     modifier = Modifier.testTag("settings_set_pin_row")
                                 )
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.Fingerprint,
-                                    title = "Biometric Unlock",
-                                    subtitle = "Always protects Secure Locked Folder",
+                                    title = "Fingerprint unlock",
+                                    subtitle = "Protects your Locked Folder",
                                     checked = settings.appLockBiometricPreferred,
                                     onCheckedChange = onUpdateBiometricPreferred
                                 )
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.VisibilityOff,
-                                    title = "Hide Sensitive Previews",
-                                    subtitle = "Mask backup paths and identifiers on summaries",
+                                    title = "Hide private previews",
+                                    subtitle = "Mask paths and file identifiers in summaries",
                                     checked = settings.hideSensitivePreviews,
                                     onCheckedChange = onUpdateHideSensitivePreviews
                                 )
@@ -1059,15 +1118,15 @@ fun SettingsScreen(
                     }
                 }
 
-                // 3. APPEARANCE & DISPLAY
-                if (matches("appearance", "display", "theme", "dark", "light", "amoled", "accent", "color", "dynamic", "font", "120hz", "animation", "language")) {
+                // 3. LOOK AND LANGUAGE
+                if (matches("look", "appearance", "display", "theme", "dark", "light", "amoled", "accent", "color", "colour", "dynamic", "material", "text", "font", "120hz", "animation", "language")) {
                     item(key = "group_appearance") {
                         Column {
-                            M3SettingsGroupHeader("Appearance & Display")
+                            M3SettingsGroupHeader("Look and language")
                             M3SettingsGroupCard {
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Palette,
-                                    title = "Theme Mode",
+                                    title = "Theme",
                                     subtitle = "System, Light, Dark, or AMOLED Black",
                                     trailingText = settings.themeMode.label.substringBefore(" "),
                                     onClick = { activeSheet = ActiveSettingsSheet.THEME_MODE },
@@ -1076,8 +1135,8 @@ fun SettingsScreen(
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.ColorLens,
-                                    title = "Accent Color",
-                                    subtitle = if (settings.dynamicColorEnabled) "Following Wallpaper (Material You)" else settings.accentPreset.label,
+                                    title = "Accent colour",
+                                    subtitle = if (settings.dynamicColorEnabled) "Wallpaper colors (Material You)" else settings.accentPreset.label,
                                     trailingText = if (settings.dynamicColorEnabled) "Dynamic" else settings.accentPreset.label.substringBefore(" "),
                                     onClick = { activeSheet = ActiveSettingsSheet.ACCENT_COLOR }
                                 )
@@ -1085,8 +1144,8 @@ fun SettingsScreen(
                                     M3SettingsDivider()
                                     M3SettingsSwitchRow(
                                         icon = Icons.Rounded.AutoAwesome,
-                                        title = "Material You Dynamic Color",
-                                        subtitle = "Adapt app colors to your Android wallpaper",
+                                        title = "Material You",
+                                        subtitle = "Match app colors to your wallpaper",
                                         checked = settings.dynamicColorEnabled,
                                         onCheckedChange = onUpdateDynamicColor
                                     )
@@ -1094,15 +1153,16 @@ fun SettingsScreen(
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.FormatSize,
-                                    title = "Text Size & Density",
-                                    subtitle = "${(settings.fontScale * 100).roundToInt()}% scale • ${if (settings.compactUi) "Compact" else "Airy"}",
+                                    title = "Text size",
+                                    subtitle = if (settings.compactUi) "Compact spacing" else "Standard spacing",
+                                    trailingText = "${(settings.fontScale * 100).roundToInt()}%",
                                     onClick = { activeSheet = ActiveSettingsSheet.DISPLAY_DENSITY }
                                 )
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.Speed,
-                                    title = "Smooth 120Hz Refresh Rate",
-                                    subtitle = "Request your screen's peak refresh rate for fluid scrolling",
+                                    title = "Smooth 120 Hz",
+                                    subtitle = "Use peak screen refresh rate for scrolling",
                                     checked = settings.smooth120HzEnabled,
                                     onCheckedChange = onUpdateSmooth120Hz,
                                     modifier = Modifier.testTag("settings_smooth_120hz_switch")
@@ -1110,16 +1170,16 @@ fun SettingsScreen(
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.Animation,
-                                    title = "Smooth UI Animations",
-                                    subtitle = "Disable for minimal motion",
+                                    title = "Animations",
+                                    subtitle = "Smooth transitions and motion",
                                     checked = settings.animationsEnabled,
                                     onCheckedChange = onUpdateAnimationsEnabled
                                 )
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Language,
-                                    title = "App Language",
-                                    subtitle = "Interface & date formatting",
+                                    title = "Language",
+                                    subtitle = "App labels and date format",
                                     trailingText = settings.appLanguage.label.substringBefore(" "),
                                     onClick = { activeSheet = ActiveSettingsSheet.LANGUAGE }
                                 )
@@ -1128,26 +1188,26 @@ fun SettingsScreen(
                     }
                 }
 
-                // 4. DEVICE & SHIZUKU
-                if (matches("device", "shizuku", "adb", "restore", "permission", "battery", "download", "location", "name")) {
+                // 4. PHONE AND SHIZUKU
+                if (matches("phone", "device", "shizuku", "adb", "restore", "permission", "battery", "download", "folder", "location", "name")) {
                     item(key = "group_device_shizuku") {
                         Column {
-                            M3SettingsGroupHeader("Device & Shizuku")
+                            M3SettingsGroupHeader("Phone and Shizuku")
                             M3SettingsGroupCard {
                                 val shizukuActive = shizukuStatus.shellPermissionGranted || shizukuStatus.rootAvailable
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Shield,
                                     iconTint = if (shizukuActive) MintSuccess else MaterialTheme.colorScheme.primary,
-                                    title = "Shizuku / ADB Engine",
-                                    subtitle = "${shizukuStatus.summaryLabel} • Tap to recheck",
-                                    trailingText = if (shizukuActive) "Active" else "Recheck",
+                                    title = "Shizuku / ADB",
+                                    subtitle = "${shizukuStatus.summaryLabel} • Tap to check again",
+                                    trailingText = if (shizukuActive) "Running" else "Not running",
                                     onClick = onRecheckEngine
                                 )
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.SystemUpdate,
-                                    title = "Silent App Restore",
-                                    subtitle = "Install backed-up APKs quietly when Shizuku or ADB is active",
+                                    title = "Silent app restore",
+                                    subtitle = "Install backed-up APKs quietly with Shizuku or ADB",
                                     checked = settings.silentAppRestoreEnabled,
                                     onCheckedChange = onUpdateSilentAppRestore,
                                     modifier = Modifier.testTag("settings_silent_restore_switch")
@@ -1155,32 +1215,32 @@ fun SettingsScreen(
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.VerifiedUser,
-                                    title = "System Permissions",
-                                    subtitle = "Storage, Media, Battery & Contacts setup",
+                                    title = "Permissions",
+                                    subtitle = "Storage, media, battery and notifications",
                                     onClick = onOpenPermissionsSetup,
                                     modifier = Modifier.testTag("settings_open_permissions")
                                 )
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.PhoneAndroid,
-                                    title = "Device Name",
-                                    subtitle = settings.deviceName,
+                                    title = "Device name",
+                                    subtitle = "Label used for backups from this phone",
+                                    trailingText = settings.deviceName,
                                     onClick = { activeSheet = ActiveSettingsSheet.DEVICE_NAME }
                                 )
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Download,
-                                    title = "Download Location",
+                                    title = "Download folder",
                                     subtitle = saveLocationPath,
-                                    onClick = openAppSystemDetails,
-                                    showChevron = false
+                                    onClick = openAppSystemDetails
                                 )
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.BatteryChargingFull,
                                     iconTint = if (batteryUnrestricted) MintSuccess else MaterialTheme.colorScheme.primary,
-                                    title = "Screen-Off Battery Mode",
-                                    subtitle = if (batteryUnrestricted) "Unrestricted background sync active" else "Tap to allow unrestricted background backups",
+                                    title = "Battery mode",
+                                    subtitle = if (batteryUnrestricted) "Background backup stays active" else "Allow unrestricted background backups",
                                     trailingText = if (batteryUnrestricted) "Unrestricted" else "Optimize",
                                     onClick = {
                                         runCatching { context.startActivity(PermissionManager.buildBatteryOptimizationIntent(context)) }
@@ -1191,13 +1251,13 @@ fun SettingsScreen(
                     }
                 }
 
-                // 5. STORAGE & PERFORMANCE
-                if (matches("storage", "performance", "cache", "network", "speed", "low data", "chunk", "stream", "sha256", "checksum", "clear")) {
+                // 5. STORAGE AND SPEED
+                if (matches("storage", "used", "speed", "performance", "cache", "network", "low data", "chunk", "part", "stream", "download", "sha256", "checksum", "clear", "cleaner")) {
                     item(key = "group_storage_performance") {
                         Column {
-                            M3SettingsGroupHeader("Storage & Performance")
+                            M3SettingsGroupHeader("Storage and speed")
                             M3SettingsGroupCard {
-                                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                     StorageBreakdownChart(
                                         breakdown = storageBreakdown,
                                         animationsEnabled = settings.animationsEnabled
@@ -1206,7 +1266,15 @@ fun SettingsScreen(
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Storage,
-                                    title = "Cache Limit",
+                                    title = "Storage used",
+                                    subtitle = "Cloud backups, phone cache and offline files",
+                                    trailingText = Formatters.formatBytes(storageBreakdown.totalBytes),
+                                    onClick = onRefreshStorage
+                                )
+                                M3SettingsDivider()
+                                M3SettingsRow(
+                                    icon = Icons.Rounded.Folder,
+                                    title = "Cache limit",
                                     subtitle = "Thumbs: ${Formatters.formatBytes(thumbnailCacheBytes)} • Stream: ${Formatters.formatBytes(streamCacheBytes)}",
                                     trailingText = settings.cacheLimitPreset.label,
                                     onClick = { activeSheet = ActiveSettingsSheet.CACHE_LIMIT }
@@ -1214,9 +1282,9 @@ fun SettingsScreen(
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.CleaningServices,
-                                    title = "Cache Cleaner",
-                                    subtitle = "${Formatters.formatBytes(cacheBytes)} cached across thumbnails, previews & temp",
-                                    trailingText = "Manage",
+                                    title = "Cache cleaner",
+                                    subtitle = "Clear thumbnails, streamed previews and temp files",
+                                    trailingText = Formatters.formatBytes(cacheBytes),
                                     onClick = {
                                         onRefreshStorage()
                                         activeSheet = ActiveSettingsSheet.CACHE_CLEANER
@@ -1226,17 +1294,17 @@ fun SettingsScreen(
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.NetworkCheck,
-                                    title = "Network Performance Mode",
+                                    title = "Network mode",
                                     subtitle = settings.networkMode.subtitle,
-                                    trailingText = if (settings.networkMode == NetworkPerformanceMode.LOW_SPEED_FRIENDLY) "Low-Speed" else "Auto",
+                                    trailingText = if (settings.networkMode == NetworkPerformanceMode.LOW_SPEED_FRIENDLY) "Low-speed" else "Auto",
                                     onClick = { activeSheet = ActiveSettingsSheet.NETWORK_MODE },
                                     modifier = Modifier.testTag("settings_network_mode_row")
                                 )
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.DataSaverOn,
-                                    title = "Low Data / Tiny Chunks",
-                                    subtitle = "Force 2–4 MB chunks and 1 steady stream for slow Wi-Fi or mobile data",
+                                    title = "Low data mode",
+                                    subtitle = "Use tiny chunks and 1 steady stream on slow networks",
                                     checked = settings.lowDataMode,
                                     onCheckedChange = onUpdateLowDataMode,
                                     modifier = Modifier.testTag("settings_low_data_switch")
@@ -1244,24 +1312,24 @@ fun SettingsScreen(
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.CloudQueue,
-                                    title = "Upload Chunk Split Size",
-                                    subtitle = "Manual ceiling when Auto mode allows large chunks",
+                                    title = "Upload part size",
+                                    subtitle = "Max Telegram part size before splitting",
                                     trailingText = settings.telegramChunkPreset.label.substringBefore(" "),
                                     onClick = { activeSheet = ActiveSettingsSheet.CHUNK_SIZE }
                                 )
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Speed,
-                                    title = "Parallel Download Streams",
-                                    subtitle = "Concurrent connections during restore & video prefetch",
-                                    trailingText = "${settings.parallelDownloadStreams}x",
+                                    title = "Parallel downloads",
+                                    subtitle = "Concurrent connections during restore and playback",
+                                    trailingText = "${settings.parallelDownloadStreams}",
                                     onClick = { activeSheet = ActiveSettingsSheet.PARALLEL_STREAMS }
                                 )
                                 M3SettingsDivider()
                                 M3SettingsSwitchRow(
                                     icon = Icons.Rounded.VerifiedUser,
-                                    title = "Auto-Verify SHA-256 Checksum",
-                                    subtitle = "Verify cryptographic integrity on every restored part",
+                                    title = "Check files after restore",
+                                    subtitle = "Verify SHA-256 checksum on every restored file",
                                     checked = settings.autoVerifySha256,
                                     onCheckedChange = onUpdateAutoVerifySha256
                                 )
@@ -1270,18 +1338,18 @@ fun SettingsScreen(
                     }
                 }
 
-                // 6. ABOUT TELEVAULT
-                if (matches("about", "televault", "version", "update", "aakif", "developer", "instagram", "diagnostic", "reset")) {
+                // 6. ABOUT
+                if (matches("about", "televault", "version", "update", "apk", "aakif", "developer", "instagram", "diagnostic", "reset")) {
                     item(key = "group_about") {
                         Column(modifier = Modifier.navigationBarsPadding()) {
-                            M3SettingsGroupHeader("About TeleVault")
+                            M3SettingsGroupHeader("About")
                             M3SettingsGroupCard {
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Info,
-                                    title = "TeleVault v${BuildConfig.VERSION_NAME}",
-                                    subtitle = "Encrypted personal cloud powered by Telegram Saved Messages",
-                                    onClick = { activeSheet = ActiveSettingsSheet.DIAGNOSTICS },
-                                    showChevron = false
+                                    title = "Version",
+                                    subtitle = "Encrypted on your phone, stored in your Telegram account",
+                                    trailingText = BuildConfig.VERSION_NAME,
+                                    onClick = { activeSheet = ActiveSettingsSheet.DIAGNOSTICS }
                                 )
                                 M3SettingsDivider()
                                 Row(
@@ -1289,28 +1357,42 @@ fun SettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable(enabled = !isCheckingUpdate, onClick = onCheckForUpdates)
-                                        .heightIn(min = 56.dp)
+                                        .heightIn(min = 58.dp)
                                         .padding(horizontal = 16.dp, vertical = 10.dp)
                                         .testTag("settings_check_updates_button")
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(tokens.iconBoxBg)
                                     ) {
                                         if (isCheckingUpdate) {
-                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
                                         } else {
-                                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.SystemUpdate,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
                                     }
                                     Spacer(Modifier.width(14.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("Check for Updates", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                                         Text(
-                                            text = if (isCheckingUpdate) "Checking latest release..." else "Auto-checks on launch & installs in-place",
+                                            text = "Check for updates",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (isCheckingUpdate) "Checking latest release..." else "Checks GitHub on launch and installs in-place",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1320,53 +1402,25 @@ fun SettingsScreen(
                                 M3SettingsRow(
                                     icon = Icons.Rounded.Download,
                                     iconTint = MaterialTheme.colorScheme.primary,
-                                    title = "Install Update APK (In-Place)",
-                                    subtitle = "Pick a newer TeleVault APK to update without uninstalling",
+                                    title = "Install update APK",
+                                    subtitle = "Pick a newer TeleVault APK to update in-place",
                                     onClick = { pickUpdateApkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
                                     showChevron = true,
                                     modifier = Modifier.testTag("settings_install_local_apk_button")
                                 )
                                 M3SettingsDivider()
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(onClick = openDeveloperInstagram)
-                                        .heightIn(min = 56.dp)
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                                        .testTag("settings_developer_instagram")
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(Brush.linearGradient(listOf(BrandBlue, BrandSky)))
-                                    ) {
-                                        Icon(Icons.Rounded.Person, contentDescription = "Developer", tint = Color.White, modifier = Modifier.size(20.dp))
-                                    }
-                                    Spacer(Modifier.width(14.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Developed by: AAKIF", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
-                                        Text("@princemdaakif", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(Brush.linearGradient(listOf(Color(0xFFF58529), Color(0xFFDD2A7B), Color(0xFF8134AF))))
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Instagram", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                                            Spacer(Modifier.width(4.dp))
-                                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Open Instagram", tint = Color.White, modifier = Modifier.size(13.dp))
-                                        }
-                                    }
-                                }
+                                M3SettingsRow(
+                                    icon = Icons.Rounded.Person,
+                                    title = "Developer",
+                                    subtitle = "Developed by: AAKIF",
+                                    trailingText = "@princemdaakif",
+                                    onClick = openDeveloperInstagram,
+                                    modifier = Modifier.testTag("settings_developer_instagram")
+                                )
                                 M3SettingsDivider()
                                 M3SettingsRow(
                                     icon = Icons.Rounded.BugReport,
-                                    title = "Engine & Diagnostics",
+                                    title = "Diagnostics",
                                     subtitle = "SDK ${Build.VERSION.SDK_INT} • ${backupAccessMode.label} • $cloudRunsCount run(s)",
                                     onClick = { activeSheet = ActiveSettingsSheet.DIAGNOSTICS }
                                 )
@@ -1374,8 +1428,8 @@ fun SettingsScreen(
                                 M3SettingsRow(
                                     icon = Icons.Rounded.RestartAlt,
                                     iconTint = MaterialTheme.colorScheme.error,
-                                    title = "Reset All Preferences",
-                                    subtitle = "Restore default settings (cloud files stay safe)",
+                                    title = "Reset settings",
+                                    subtitle = "Restore default preferences (cloud files stay safe)",
                                     onClick = { showResetDialog = true },
                                     modifier = Modifier.testTag("settings_reset_preferences")
                                 )

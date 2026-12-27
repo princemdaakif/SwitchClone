@@ -21,16 +21,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -75,7 +73,11 @@ import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.ui.components.BackupQueueBottomSheet
 import com.televault.aakif.ui.components.CloudLiveProgressBanner
 import com.televault.aakif.ui.components.GoogleSearchAvatarTopBar
+import com.televault.aakif.ui.components.VaultGroupedCard
+import com.televault.aakif.ui.components.VaultSectionTitle
+import com.televault.aakif.ui.components.VaultTintedIconBox
 import com.televault.aakif.ui.theme.AmberBadge
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.AppUpdateInfo
 import com.televault.aakif.util.Formatters
@@ -112,13 +114,6 @@ private sealed class HomeSearchResultItem(
     )
 }
 
-/**
- * Clean, restrained, native-feeling Home hub:
- * - Search bar with drawer menu & account avatar
- * - Single bordered Cloud Status card with grounded Back Up Now action & transfer queue access
- * - Grouped Library navigation list (Photos & Videos, Files & Documents, Private Vault, Device & App Backup)
- * - Compact Backup Status strip when gallery items exist (no Recent list clutter)
- */
 @Composable
 fun HomeScreen(
     telegramLinked: Boolean,
@@ -164,6 +159,7 @@ fun HomeScreen(
     onCancelCloud: () -> Unit,
     onOpenQueueClick: (() -> Unit)? = null
 ) {
+    val tokens = LocalAppDesignTokens.current
     var showBackupQueueSheet by remember { mutableStateOf(false) }
 
     val attentionRuns = remember(backupRuns) {
@@ -241,8 +237,6 @@ fun HomeScreen(
         (backedUpMediaCount.toFloat() / totalMediaCount.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
-    val hairlineBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-
     Box(
         contentAlignment = Alignment.TopCenter,
         modifier = Modifier
@@ -259,6 +253,7 @@ fun HomeScreen(
             GoogleSearchAvatarTopBar(
                 searchQuery = searchQuery,
                 onSearchQueryChange = onSearchQueryChange,
+                placeholder = "Search in TeleVault",
                 telegramLinked = telegramLinked,
                 accountLabel = telegramChatLabel,
                 onAvatarClick = onAvatarClick,
@@ -266,50 +261,42 @@ fun HomeScreen(
             )
 
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(horizontal = tokens.horizontalPadding, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 if (searchQuery.isNotBlank()) {
-                    // Active Search Results
                     item(key = "home_search_hdr") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Results (${searchResults.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            VaultSectionTitle(title = "Results (${searchResults.size})")
                             TextButton(
                                 onClick = { onSearchQueryChange("") },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Text("Clear")
+                                Text("Clear", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
 
                     if (searchResults.isEmpty()) {
                         item(key = "home_search_empty") {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = hairlineBorder,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                            VaultGroupedCard {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(24.dp)
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp)
                                 ) {
                                     Text(
                                         text = "No matching files found",
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = "Try searching by filename, type (pdf, video, apk), or month.",
@@ -322,13 +309,13 @@ fun HomeScreen(
                     } else {
                         items(searchResults, key = { it.id }) { item ->
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = hairlineBorder,
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 64.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .heightIn(min = 66.dp)
+                                    .clip(RoundedCornerShape(18.dp))
                                     .clickable {
                                         when (item) {
                                             is HomeSearchResultItem.FileItem -> onOpenFileItem(item.entry)
@@ -342,35 +329,30 @@ fun HomeScreen(
                                         .fillMaxWidth()
                                         .padding(horizontal = 14.dp, vertical = 10.dp)
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    ) {
-                                        if (item.thumbModel != null) {
-                                            AsyncImage(
-                                                model = item.thumbModel,
-                                                contentDescription = item.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            val icon = when {
-                                                item.mimeType.startsWith("image/") -> Icons.Rounded.Image
-                                                item.mimeType.startsWith("video/") -> Icons.Rounded.VideoLibrary
-                                                else -> Icons.Rounded.Description
-                                            }
-                                            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                                    if (item.thumbModel != null) {
+                                        AsyncImage(
+                                            model = item.thumbModel,
+                                            contentDescription = item.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                        )
+                                    } else {
+                                        val icon = when {
+                                            item.mimeType.startsWith("image/") -> Icons.Rounded.Image
+                                            item.mimeType.startsWith("video/") -> Icons.Rounded.VideoLibrary
+                                            else -> Icons.Rounded.Description
                                         }
+                                        VaultTintedIconBox(icon = icon, boxSize = 42.dp)
                                     }
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = item.title,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -382,39 +364,40 @@ fun HomeScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }
                     }
                 } else {
-                    // 1. Calm Cloud Storage Status Card
+                    // 1. TeleVault Cloud Status Card
                     item(key = "home_status_card") {
                         val hasAttention = telegramLinked && !cloudProgress.isRunning &&
                             (attentionRuns.isNotEmpty() || attentionRestores.isNotEmpty())
-                        val statusDotColor = when {
-                            !telegramLinked -> MaterialTheme.colorScheme.outline
-                            hasAttention -> AmberBadge
-                            cloudProgress.isRunning -> MaterialTheme.colorScheme.primary
-                            else -> MintSuccess
-                        }
-                        val statusLabel = when {
+                        val statusText = when {
                             !telegramLinked -> "Not connected"
                             hasAttention -> {
                                 val count = attentionRuns.size + attentionRestores.size
                                 if (count == 1) "1 transfer paused" else "$count transfers paused"
                             }
-                            cloudProgress.isRunning -> "Syncing…"
-                            lastBackupTimestampMillis > 0L -> "Synced"
+                            cloudProgress.isRunning -> buildString {
+                                append("Syncing ${(cloudProgress.progressFraction * 100f).toInt()}%")
+                                if (cloudProgress.etaSeconds > 0L) {
+                                    append(" • ETA ${Formatters.formatEta(cloudProgress.etaSeconds)}")
+                                }
+                            }
+                            cloudStorageUsedBytes > 0L -> "Ready. ${Formatters.formatBytes(cloudStorageUsedBytes)} stored"
+                            lastBackupTimestampMillis > 0L -> "Synced • $lastBackupText"
                             else -> "Ready"
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = hairlineBorder,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("home_status_card")
+                        VaultGroupedCard(
+                            modifier = Modifier.testTag("home_status_card")
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -424,56 +407,29 @@ fun HomeScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(statusDotColor)
-                                            )
-                                            Text(
-                                                text = "TeleVault Cloud",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = statusLabel,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = statusDotColor,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        }
+                                    VaultTintedIconBox(
+                                        icon = if (telegramLinked) Icons.Rounded.Cloud else Icons.Rounded.CloudOff,
+                                        boxSize = 44.dp,
+                                        cornerRadius = 12.dp,
+                                        iconSize = 22.dp
+                                    )
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = when {
-                                                !telegramLinked -> "Connect your Telegram account for private encrypted storage."
-                                                cloudProgress.isRunning -> buildString {
-                                                    append("${(cloudProgress.progressFraction * 100f).toInt()}%")
-                                                    if (cloudProgress.etaSeconds > 0L) {
-                                                        append(" • ETA ${Formatters.formatEta(cloudProgress.etaSeconds)}")
-                                                    }
-                                                    if (cloudProgress.operationLabel.isNotBlank()) {
-                                                        append(" • ${cloudProgress.operationLabel}")
-                                                    }
-                                                }
-                                                cloudStorageUsedBytes > 0L -> "${Formatters.formatBytes(cloudStorageUsedBytes)} stored • $lastBackupText"
-                                                else -> lastBackupText
-                                            },
+                                            text = "TeleVault Cloud",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = statusText,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-
-                                    if (telegramLinked && (backupRuns.isNotEmpty() || restoreQueue.isNotEmpty() || cloudProgress.isRunning || cloudProgress.stage == CloudTransferStage.FAILED)) {
+                                    if (telegramLinked) {
                                         TextButton(
                                             onClick = {
                                                 if (onOpenQueueClick != null) onOpenQueueClick()
@@ -483,7 +439,12 @@ fun HomeScreen(
                                                 .heightIn(min = 48.dp)
                                                 .testTag("home_queue_button")
                                         ) {
-                                            Text("Queue", fontWeight = FontWeight.Medium)
+                                            Text(
+                                                text = "Queue",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
                                         }
                                     }
                                 }
@@ -499,55 +460,56 @@ fun HomeScreen(
                                 } else if (hasAttention) {
                                     Button(
                                         onClick = onRetryQueueClick,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(999.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = AmberBadge,
                                             contentColor = Color.Black
                                         ),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(48.dp)
+                                            .height(50.dp)
                                             .testTag("home_retry_queue_button")
                                     ) {
                                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Resume Backup", fontWeight = FontWeight.SemiBold)
+                                        Text("Resume backup", fontWeight = FontWeight.SemiBold)
                                     }
                                 } else {
                                     Button(
                                         onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(48.dp)
+                                            .height(50.dp)
                                             .testTag("home_backup_now_button")
                                     ) {
-                                        Icon(
-                                            imageVector = if (telegramLinked) Icons.Rounded.CloudUpload else Icons.Rounded.CloudDone,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
                                         Text(
-                                            text = if (telegramLinked) "Back Up Now" else "Connect Telegram",
+                                            text = if (telegramLinked) "Back up now" else "Connect Telegram",
+                                            style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
                                 }
+
+                                Text(
+                                    text = "Encrypted on your phone, stored in your Telegram account",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
 
-                    // 2. Subtle In-App Update Strip (only when a newer release exists)
+                    // 2. Subtle In-App Update Strip (when newer release is available)
                     if (availableUpdate?.hasUpdate == true) {
                         item(key = "home_update_banner") {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                            VaultGroupedCard(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(tokens.cardCorner))
                                     .clickable(onClick = onOpenUpdateClick)
                                     .testTag("home_update_available_row")
                             ) {
@@ -555,25 +517,21 @@ fun HomeScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 56.dp)
-                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                        .heightIn(min = 60.dp)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SystemUpdate,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(Modifier.width(12.dp))
+                                    VaultTintedIconBox(icon = Icons.Rounded.SystemUpdate)
+                                    Spacer(Modifier.width(14.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = "Update available • v${availableUpdate.latestVersion}",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "Tap to view what's new and install in-place",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = "Tap to view what's new and install",
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -587,145 +545,109 @@ fun HomeScreen(
                         }
                     }
 
-                    // 3. Clean Grouped Library Navigation (gives 1-tap access to Photos, Files, Vault & Backup)
+                    // 3. My Library Section
                     item(key = "home_library_section") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Library",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = hairlineBorder,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
-                                    val photosSubtitle = when {
-                                        totalMediaCount == 0 -> "Gallery timeline & auto-backup"
-                                        totalVideosCount > 0 -> "$totalPhotosCount photos • $totalVideosCount videos"
-                                        else -> "$totalPhotosCount photos"
-                                    }
-                                    LibraryListRow(
-                                        icon = Icons.Rounded.PhotoLibrary,
-                                        title = "Photos & Videos",
-                                        subtitle = photosSubtitle,
-                                        onClick = onOpenPhotosClick,
-                                        testTag = "home_tile_photos"
-                                    )
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                        modifier = Modifier.padding(start = 58.dp)
-                                    )
-                                    val filesSubtitle = if (totalFilesCount > 0) {
-                                        "$totalFilesCount backed-up file(s) • ${Formatters.formatBytes(cloudStorageUsedBytes)}"
-                                    } else {
-                                        "Browse cloud and device files"
-                                    }
-                                    LibraryListRow(
-                                        icon = Icons.Rounded.Folder,
-                                        title = "Files & Documents",
-                                        subtitle = filesSubtitle,
-                                        onClick = onOpenFilesClick,
-                                        testTag = "home_tile_documents"
-                                    )
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                        modifier = Modifier.padding(start = 58.dp)
-                                    )
-                                    val vaultSubtitle = if (lockedItemsCount > 0) {
-                                        "$lockedItemsCount private item(s) • PIN & biometric"
-                                    } else {
-                                        "PIN & biometric protected folder"
-                                    }
-                                    LibraryListRow(
-                                        icon = Icons.Rounded.Lock,
-                                        title = "Private Vault",
-                                        subtitle = vaultSubtitle,
-                                        onClick = onOpenVaultClick,
-                                        testTag = "home_tile_vault"
-                                    )
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                        modifier = Modifier.padding(start = 58.dp)
-                                    )
-                                    val backupSubtitle = when {
-                                        photoBackupSchedule != PhotoBackupSchedule.OFF ->
-                                            "Auto-backup: ${photoBackupSchedule.label}"
-                                        lastBackupTimestampMillis > 0L -> "Apps, WhatsApp & settings • $lastBackupText"
-                                        else -> "Apps, WhatsApp & device settings"
-                                    }
-                                    LibraryListRow(
-                                        icon = Icons.Rounded.Backup,
-                                        title = "Device & App Backup",
-                                        subtitle = backupSubtitle,
-                                        onClick = onOpenAppBackupsClick,
-                                        testTag = "home_tile_app_backups"
-                                    )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            VaultSectionTitle(title = "My library")
+                            VaultGroupedCard {
+                                val photosSubtitle = when {
+                                    totalMediaCount == 0 -> "Gallery timeline and auto-backup"
+                                    totalVideosCount > 0 -> "$totalPhotosCount photos, $totalVideosCount videos"
+                                    else -> "$totalPhotosCount photos"
                                 }
+                                LibraryListRow(
+                                    icon = Icons.Rounded.PhotoLibrary,
+                                    title = "Photos and videos",
+                                    subtitle = photosSubtitle,
+                                    onClick = onOpenPhotosClick,
+                                    testTag = "home_tile_photos"
+                                )
+                                LibraryRowDivider()
+
+                                val filesSubtitle = if (totalFilesCount > 0) {
+                                    val unit = if (totalFilesCount == 1) "file" else "files"
+                                    "$totalFilesCount $unit, ${Formatters.formatBytes(cloudStorageUsedBytes)}"
+                                } else {
+                                    "Browse cloud and phone files"
+                                }
+                                LibraryListRow(
+                                    icon = Icons.Rounded.Description,
+                                    title = "Files and documents",
+                                    subtitle = filesSubtitle,
+                                    onClick = onOpenFilesClick,
+                                    testTag = "home_tile_documents"
+                                )
+                                LibraryRowDivider()
+
+                                val vaultSubtitle = if (lockedItemsCount > 0) {
+                                    val unit = if (lockedItemsCount == 1) "item" else "items"
+                                    "$lockedItemsCount private $unit • PIN and fingerprint lock"
+                                } else {
+                                    "PIN and fingerprint lock"
+                                }
+                                LibraryListRow(
+                                    icon = Icons.Rounded.Lock,
+                                    title = "Private vault",
+                                    subtitle = vaultSubtitle,
+                                    onClick = onOpenVaultClick,
+                                    testTag = "home_tile_vault"
+                                )
+                                LibraryRowDivider()
+
+                                val backupSubtitle = when {
+                                    photoBackupSchedule != PhotoBackupSchedule.OFF ->
+                                        "Auto-backup: ${photoBackupSchedule.label}"
+                                    lastBackupTimestampMillis > 0L -> "Apps, WhatsApp, settings • $lastBackupText"
+                                    else -> "Apps, WhatsApp, settings"
+                                }
+                                LibraryListRow(
+                                    icon = Icons.Rounded.ArrowUpward,
+                                    title = "Phone and app backup",
+                                    subtitle = backupSubtitle,
+                                    onClick = onOpenAppBackupsClick,
+                                    testTag = "home_tile_app_backups"
+                                )
                             }
                         }
                     }
 
-                    // 4. Calm Inline Backup Coverage Bar (only when device gallery has items)
+                    // 4. Media Backup Progress Card
                     if (totalMediaCount > 0) {
                         item(key = "home_backup_coverage") {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = hairlineBorder,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("home_insights_card")
+                            VaultGroupedCard(
+                                modifier = Modifier.testTag("home_insights_card")
                             ) {
                                 Column(
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                     modifier = Modifier.padding(16.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            text = "Media backup status",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Medium
+                                        VaultTintedIconBox(
+                                            icon = Icons.Rounded.Check,
+                                            tint = if (pendingMediaCount == 0) MintSuccess else MaterialTheme.colorScheme.primary,
+                                            containerColor = if (pendingMediaCount == 0) {
+                                                MintSuccess.copy(alpha = 0.14f)
+                                            } else {
+                                                tokens.iconBoxBg
+                                            }
                                         )
-                                        Text(
-                                            text = "$backedUpMediaCount / $totalMediaCount",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (pendingMediaCount == 0) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    LinearProgressIndicator(
-                                        progress = { mediaFraction },
-                                        color = if (pendingMediaCount == 0) MintSuccess else MaterialTheme.colorScheme.primary,
-                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        strokeCap = StrokeCap.Round,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(6.dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = when {
-                                                pendingMediaCount == 0 -> "All photos and videos are backed up"
-                                                else -> "$pendingMediaCount item(s) not backed up yet"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Media backup",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "$backedUpMediaCount of $totalMediaCount backed up",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                         if (pendingMediaCount > 0) {
                                             TextButton(
                                                 onClick = if (telegramLinked) onBackUpNowClick else onConnectTelegramClick,
@@ -733,10 +655,32 @@ fun HomeScreen(
                                                     .heightIn(min = 48.dp)
                                                     .testTag("home_insights_backup_pending_cta")
                                             ) {
-                                                Text("Back up", fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    text = "Back up",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
                                             }
+                                        } else {
+                                            Text(
+                                                text = "Up to date",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MintSuccess
+                                            )
                                         }
                                     }
+                                    LinearProgressIndicator(
+                                        progress = { mediaFraction },
+                                        color = if (pendingMediaCount == 0) MintSuccess else MaterialTheme.colorScheme.primary,
+                                        trackColor = tokens.iconBoxBg,
+                                        strokeCap = StrokeCap.Round,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                    )
                                 }
                             }
                         }
@@ -784,6 +728,14 @@ fun HomeScreen(
 }
 
 @Composable
+private fun LibraryRowDivider() {
+    HorizontalDivider(
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        modifier = Modifier.padding(start = 70.dp, end = 16.dp)
+    )
+}
+
+@Composable
 private fun LibraryListRow(
     icon: ImageVector,
     title: String,
@@ -800,18 +752,16 @@ private fun LibraryListRow(
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .testTag(testTag)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = title,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp)
+        VaultTintedIconBox(
+            icon = icon,
+            contentDescription = title
         )
-        Spacer(Modifier.width(18.dp))
+        Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -827,7 +777,7 @@ private fun LibraryListRow(
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(20.dp)
         )
     }

@@ -1,5 +1,6 @@
 package com.televault.aakif.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -59,6 +60,8 @@ import com.televault.aakif.data.local.AppSettings
 import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.ui.components.TactileCard
 import com.televault.aakif.ui.components.TactilePillChip
+import com.televault.aakif.ui.components.VaultTintedIconBox
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -112,27 +115,37 @@ fun AutoBackupScheduleScreen(
         }
     }
 
+    val tokens = LocalAppDesignTokens.current
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("Auto-Backup Schedule", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("auto_backup_schedule_back")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back"
-                        )
+            androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.background
+            ).let { colors ->
+                TopAppBar(
+                    colors = colors,
+                    title = { Text("Auto-Backup Schedule", fontWeight = FontWeight.Bold) },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("auto_backup_schedule_back")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back"
+                            )
+                        }
                     }
-                }
-            )
+                )
+            }
         },
         bottomBar = {
             Surface(
-                tonalElevation = 2.dp,
+                tonalElevation = 0.dp,
                 color = MaterialTheme.colorScheme.surface,
+                border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Button(
@@ -177,12 +190,10 @@ fun AutoBackupScheduleScreen(
             // Live next-run preview banner
             item {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = if (isEnabled) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                    tonalElevation = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 600.dp)
@@ -191,11 +202,12 @@ fun AutoBackupScheduleScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(16.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
+                        VaultTintedIconBox(
+                            icon = Icons.Rounded.Schedule,
                             tint = if (isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(28.dp)
+                            boxSize = 44.dp,
+                            cornerRadius = 12.dp,
+                            iconSize = 22.dp
                         )
                         Spacer(Modifier.width(14.dp))
                         Column {
@@ -239,12 +251,14 @@ fun AutoBackupScheduleScreen(
                         batteryNotLow = true
                         syncPhotosSameTime = true
                     },
-                    shape = RoundedCornerShape(18.dp),
-                    color = if (isNightlyCloudActive) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = when {
+                        isNightlyCloudActive -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                        tokens.isAmoled -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        else -> null
                     },
+                    tonalElevation = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 600.dp)
@@ -255,12 +269,7 @@ fun AutoBackupScheduleScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.padding(16.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bedtime,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        VaultTintedIconBox(icon = Icons.Rounded.Bedtime)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Nightly • 2:00 AM on Wi-Fi + Charging",
@@ -485,19 +494,17 @@ private fun ScheduleConditionRow(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp)
-        )
+        VaultTintedIconBox(icon = icon)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        Spacer(Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

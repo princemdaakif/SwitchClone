@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -125,6 +126,7 @@ import com.televault.aakif.data.model.MediaSyncState
 import com.televault.aakif.data.model.PhotoAlbumFilter
 import com.televault.aakif.data.model.PhotoBackupSchedule
 import com.televault.aakif.ui.components.PhotosGridShimmerSkeleton
+import com.televault.aakif.ui.components.VaultTintedIconBox
 import com.televault.aakif.util.Formatters
 import kotlinx.coroutines.delay
 import java.io.File
@@ -497,14 +499,14 @@ fun PhotosGalleryScreen(
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.padding(28.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PhotoLibrary,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                    modifier = Modifier.size(56.dp)
+                                VaultTintedIconBox(
+                                    icon = Icons.Rounded.PhotoLibrary,
+                                    boxSize = 64.dp,
+                                    cornerRadius = 18.dp,
+                                    iconSize = 30.dp
                                 )
                                 Text(
                                     text = "No photos or videos here",
@@ -517,8 +519,12 @@ fun PhotosGalleryScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Button(onClick = onRefreshGallery) {
-                                    Text("Scan Timeline")
+                                Button(
+                                    onClick = onRefreshGallery,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Scan Timeline", fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -1099,8 +1105,9 @@ fun PhotosGalleryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp)
+                    .padding(bottom = 24.dp)
             ) {
                 Text(
                     text = "Daily Photo Auto-Backup",
@@ -1211,7 +1218,8 @@ fun PhotosGalleryScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { showAutoBackupSheet = false },
-                        modifier = Modifier.weight(1f)
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) { Text("Done") }
                     Button(
                         onClick = {
@@ -1219,7 +1227,8 @@ fun PhotosGalleryScreen(
                             onTriggerBackupNow()
                         },
                         enabled = settings.telegramLinked,
-                        modifier = Modifier.weight(1f)
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) { Text("Back Up Now") }
                 }
             }
@@ -1236,8 +1245,9 @@ fun PhotosGalleryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp)
+                    .padding(bottom = 24.dp)
             ) {
                 Text(
                     text = "Free Up Device Space",
@@ -1271,7 +1281,8 @@ fun PhotosGalleryScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { showFreeSpaceSheet = false },
-                        modifier = Modifier.weight(1f)
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) { Text("Cancel") }
                     Button(
                         onClick = {
@@ -1279,7 +1290,8 @@ fun PhotosGalleryScreen(
                             onRequestFreeUpSpace(backedUpLocalItems)
                         },
                         enabled = backedUpLocalItems.isNotEmpty(),
-                        modifier = Modifier.weight(1f)
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) { Text("Free Up Space") }
                 }
             }

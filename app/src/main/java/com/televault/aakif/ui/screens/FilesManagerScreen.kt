@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -26,10 +27,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -38,10 +41,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
@@ -77,21 +82,20 @@ import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -108,6 +112,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -132,6 +137,8 @@ import com.televault.aakif.data.model.FileManagerSource
 import com.televault.aakif.data.model.FileSortField
 import com.televault.aakif.permissions.PermissionManager
 import com.televault.aakif.ui.components.FilesListShimmerSkeleton
+import com.televault.aakif.ui.components.VaultTintedIconBox
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
 import com.televault.aakif.util.SearchQueryMatcher
@@ -431,13 +438,20 @@ fun FilesManagerScreen(
         selectedLocalPaths = emptySet()
     }
 
+    val tokens = LocalAppDesignTokens.current
+
     Box(
+        contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp)
+        ) {
             // Contextual Selection Toolbar OR Normal Header
             if (inSelectionMode) {
                 Surface(
@@ -522,17 +536,27 @@ fun FilesManagerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 6.dp)
                 ) {
                     Text(
                         text = "Files",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.weight(1f)
                     )
                     Box {
-                        IconButton(onClick = { showSortMenu = true }, modifier = Modifier.testTag("files_sort_button")) {
-                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort files")
+                        IconButton(
+                            onClick = { showSortMenu = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("files_sort_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                contentDescription = "Sort files",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                             FileSortField.entries.forEach { field ->
@@ -555,10 +579,16 @@ fun FilesManagerScreen(
                             }
                         }
                     }
-                    IconButton(onClick = { isGridView = !isGridView }, modifier = Modifier.testTag("files_view_toggle")) {
+                    IconButton(
+                        onClick = { isGridView = !isGridView },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("files_view_toggle")
+                    ) {
                         Icon(
                             imageVector = if (isGridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
-                            contentDescription = "Toggle grid/list view"
+                            contentDescription = "Toggle grid/list view",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     IconButton(
@@ -566,75 +596,133 @@ fun FilesManagerScreen(
                             if (activeSource == FileManagerSource.CLOUD) onRefreshCloud()
                             else localRefreshTick++
                         },
-                        modifier = Modifier.testTag("files_refresh_button")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("files_refresh_button")
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
 
-            // Dual-Mode Switcher: Cloud Drive | Device Storage
-            SingleChoiceSegmentedButtonRow(
+            // Pill Cloud / Phone Switcher
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
             ) {
-                FileManagerSource.entries.forEachIndexed { idx, src ->
-                    SegmentedButton(
-                        shape = SegmentedButtonDefaults.itemShape(idx, FileManagerSource.entries.size),
-                        selected = activeSource == src,
-                        onClick = {
-                            activeSource = src
-                            selectedCloudIds = emptySet()
-                            selectedLocalPaths = emptySet()
-                        },
-                        icon = {
-                            SegmentedButtonDefaults.Icon(active = activeSource == src) {
-                                Icon(
-                                    imageVector = if (src == FileManagerSource.CLOUD) Icons.Rounded.CloudDone else Icons.Rounded.PhoneAndroid,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp)
+                ) {
+                    FileManagerSource.entries.forEach { src ->
+                        val isSelected = activeSource == src
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
                                 )
-                            }
-                        },
-                        modifier = Modifier.testTag("files_tab_${src.name.lowercase()}")
-                    ) {
-                        Text(src.label, maxLines = 1)
+                                .clickable {
+                                    activeSource = src
+                                    selectedCloudIds = emptySet()
+                                    selectedLocalPaths = emptySet()
+                                }
+                                .testTag("files_tab_${src.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = src.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // Real-time Search Field
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = {
-                    Text(
-                        if (activeSource == FileManagerSource.CLOUD) "Search name, date, or type (e.g. dec video)"
-                        else "Search phone name, date, or type..."
-                    )
-                },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotBlank()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
+            // Rounded Pill Search Bar
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .testTag("files_search_input")
-            )
+                    .heightIn(min = 52.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = if (activeSource == FileManagerSource.CLOUD) "Search name, date or type"
+                                else "Search name, date or type",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("files_search_input")
+                        )
+                    }
+                    if (searchQuery.isNotBlank()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
 
             Spacer(Modifier.height(8.dp))
 
-            // Category Chips
+            // Pill Category Filter Chips
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
@@ -643,10 +731,27 @@ fun FilesManagerScreen(
                     .padding(horizontal = 16.dp)
             ) {
                 FileCategoryFilter.entries.forEach { cat ->
+                    val isCatSelected = selectedCategory == cat
                     FilterChip(
-                        selected = selectedCategory == cat,
+                        selected = isCatSelected,
                         onClick = { selectedCategory = cat },
-                        label = { Text(cat.label, maxLines = 1) }
+                        shape = RoundedCornerShape(999.dp),
+                        border = null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            labelColor = MaterialTheme.colorScheme.onSurface,
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        label = {
+                            Text(
+                                text = cat.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isCatSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                 }
             }
@@ -734,16 +839,17 @@ fun FilesManagerScreen(
                     ) {
                         items(childVirtualFolders, key = { "fld_${it.folderPath}" }, contentType = { "folder_grid" }) { folder ->
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(20.dp))
                                     .clickable { currentCloudFolder = folder.folderPath }
                             ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
-                                    Text(folder.displayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    VaultTintedIconBox(icon = Icons.Rounded.Folder)
+                                    Text(folder.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -767,26 +873,37 @@ fun FilesManagerScreen(
                 } else {
                     LazyColumn(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 92.dp, top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         items(childVirtualFolders, key = { "fld_${it.folderPath}" }, contentType = { "folder_row" }) { folder ->
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(20.dp))
                                     .clickable { currentCloudFolder = folder.folderPath }
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(14.dp)
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(folder.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    VaultTintedIconBox(icon = Icons.Rounded.Folder)
+                                    Spacer(Modifier.width(14.dp))
+                                    Text(
+                                        text = folder.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                             }
                         }
@@ -869,7 +986,7 @@ fun FilesManagerScreen(
                 } else {
                     LazyColumn(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 92.dp, top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         items(filteredLocalItems, key = { it.path }) { item ->
@@ -881,13 +998,14 @@ fun FilesManagerScreen(
                             } else null
 
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(20.dp),
                                 color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
                                 else MaterialTheme.colorScheme.surface,
-                                tonalElevation = 1.dp,
+                                border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                                tonalElevation = 0.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(20.dp))
                                     .combinedClickable(
                                         onClick = {
                                             if (item.isDirectory) {
@@ -903,33 +1021,26 @@ fun FilesManagerScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
-                                    ) {
-                                        if (!isSelected && thumbModel != null) {
-                                            AsyncImage(
-                                                model = thumbModel,
-                                                contentDescription = item.name,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = if (isSelected) Icons.Rounded.CheckCircle
-                                                else if (item.isDirectory) Icons.Rounded.Folder
-                                                else iconForMime(item.mimeType, item.name),
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
+                                    if (!isSelected && thumbModel != null) {
+                                        AsyncImage(
+                                            model = thumbModel,
+                                            contentDescription = item.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                        )
+                                    } else {
+                                        VaultTintedIconBox(
+                                            icon = if (isSelected) Icons.Rounded.CheckCircle
+                                            else if (item.isDirectory) Icons.Rounded.Folder
+                                            else iconForMime(item.mimeType, item.name),
+                                            boxSize = 42.dp
+                                        )
                                     }
-                                    Spacer(Modifier.width(12.dp))
+                                    Spacer(Modifier.width(14.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
@@ -952,7 +1063,14 @@ fun FilesManagerScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    if (!item.isDirectory) {
+                                    if (item.isDirectory) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    } else {
                                         val isItemUploading = cloudProgress.isRunning &&
                                             cloudProgress.originalFileName.isNotBlank() &&
                                             cloudProgress.originalFileName.equals(item.name, ignoreCase = true)
@@ -986,9 +1104,11 @@ fun FilesManagerScreen(
                                         } else {
                                             IconButton(
                                                 onClick = { onUploadLocalFile(item) },
-                                                modifier = Modifier.testTag(
-                                                    if (isItemBackedUp) "file_row_backed_up" else "file_row_upload"
-                                                )
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag(
+                                                        if (isItemBackedUp) "file_row_backed_up" else "file_row_upload"
+                                                    )
                                             ) {
                                                 Icon(
                                                     imageVector = if (isItemBackedUp) Icons.Rounded.CloudDone else Icons.Rounded.CloudUpload,
@@ -1025,7 +1145,7 @@ fun FilesManagerScreen(
             }
         }
 
-        // Primary Action FAB (hidden while multi-selecting)
+        // Primary Pill "+ Add" FAB (hidden while multi-selecting)
         AnimatedVisibility(
             visible = !inSelectionMode,
             enter = fadeIn(),
@@ -1034,14 +1154,16 @@ fun FilesManagerScreen(
                 .align(Alignment.BottomEnd)
                 .padding(end = 18.dp, bottom = 18.dp)
         ) {
-            FloatingActionButton(
+            ExtendedFloatingActionButton(
                 onClick = { showFabSheet = true },
+                shape = RoundedCornerShape(999.dp),
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp),
+                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                text = { Text("Add", fontWeight = FontWeight.SemiBold) },
                 modifier = Modifier.testTag("files_fab_add")
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Upload or create folder")
-            }
+            )
         }
 
         // Docked Floating Bulk Action Bar
@@ -1517,7 +1639,7 @@ private fun BreadcrumbBar(
                             onNavigateLocal(parent.absolutePath)
                         } else onNavigateLocal(localRootPath)
                     },
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Parent folder", modifier = Modifier.size(18.dp))
                 }
@@ -1557,41 +1679,35 @@ private fun CloudEntryListRow(
     onLongClick: () -> Unit,
     onMoreClick: () -> Unit
 ) {
+    val tokens = LocalAppDesignTokens.current
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .height(68.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .heightIn(min = 70.dp)
+            .clip(RoundedCornerShape(20.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
-            ) {
-                Icon(
-                    imageVector = if (selected) Icons.Rounded.CheckCircle else iconForMime(entry.mimeType, entry.originalFileName),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-            Spacer(Modifier.width(12.dp))
+            VaultTintedIconBox(
+                icon = if (selected) Icons.Rounded.CheckCircle else iconForMime(entry.mimeType, entry.originalFileName),
+                boxSize = 42.dp
+            )
+            Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = entry.originalFileName,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1610,7 +1726,10 @@ private fun CloudEntryListRow(
                 )
                 Spacer(Modifier.width(2.dp))
             }
-            IconButton(onClick = onMoreClick) {
+            IconButton(
+                onClick = onMoreClick,
+                modifier = Modifier.size(48.dp)
+            ) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = "More actions", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -1626,32 +1745,28 @@ private fun CloudEntryGridCard(
     onLongClick: () -> Unit,
     onMoreClick: () -> Unit
 ) {
+    val tokens = LocalAppDesignTokens.current
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
-                ) {
-                    Icon(
-                        imageVector = if (selected) Icons.Rounded.CheckCircle else iconForMime(entry.mimeType, entry.originalFileName),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
+                VaultTintedIconBox(
+                    icon = if (selected) Icons.Rounded.CheckCircle else iconForMime(entry.mimeType, entry.originalFileName),
+                    boxSize = 40.dp
+                )
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onMoreClick) {
+                IconButton(
+                    onClick = onMoreClick,
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(
                         Icons.Rounded.MoreVert,
                         contentDescription = "More actions",
@@ -1668,16 +1783,18 @@ private fun CloudEntryGridCard(
 
 @Composable
 private fun SheetActionRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    val tokens = LocalAppDesignTokens.current
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(14.dp)) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+            VaultTintedIconBox(icon = icon)
             Spacer(Modifier.width(12.dp))
             Column {
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)

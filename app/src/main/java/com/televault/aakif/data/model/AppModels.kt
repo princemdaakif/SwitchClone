@@ -8,13 +8,13 @@ enum class ThemeMode(val label: String) {
 }
 
 enum class ThemeAccentPreset(val label: String, val colorArgb: Long) {
-    AZURE("Drive Blue", 0xFF0B84FE),
+    AZURE("Drive Blue", 0xFF2447D5),
     INDIGO("Indigo Royal", 0xFF4F46E5),
     EMERALD("Mint Emerald", 0xFF10B981),
     CORAL("Coral Sunset", 0xFFF97316),
     VIOLET("Electric Violet", 0xFF8B5CF6),
     ROSE("Crimson Rose", 0xFFE11D48),
-    CUSTOM("Custom Color", 0xFF0B84FE)
+    CUSTOM("Custom Color", 0xFF2447D5)
 }
 
 enum class AppLanguage(val label: String, val code: String) {

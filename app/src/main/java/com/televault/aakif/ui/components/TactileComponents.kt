@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,17 +59,17 @@ import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
 
 /**
- * Reusable theme-aware card with smooth press micro-interaction and consistent elevation/bordering.
+ * Reusable theme-aware card with smooth press micro-interaction and clean rounded surfaces.
  */
 @Composable
 fun TactileCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surface,
-    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    borderColor: Color = Color.Transparent,
     shadowColor: Color = Color.Transparent,
     cornerRadius: Dp = LocalAppDesignTokens.current.cardCorner,
     shadowOffset: Dp = 0.dp,
-    borderWidth: Dp = 1.dp,
+    borderWidth: Dp = 0.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -80,6 +81,16 @@ fun TactileCard(
         animationSpec = spring(stiffness = 700f, dampingRatio = 0.8f),
         label = "cardScale"
     )
+    val effectiveBorderColor = when {
+        borderColor != Color.Transparent -> borderColor
+        tokens.isAmoled -> MaterialTheme.colorScheme.outlineVariant
+        else -> Color.Transparent
+    }
+    val effectiveBorderWidth = when {
+        borderWidth > 0.dp && effectiveBorderColor != Color.Transparent -> borderWidth
+        tokens.isAmoled || borderColor != Color.Transparent -> 1.dp
+        else -> 0.dp
+    }
     val shape = RoundedCornerShape(cornerRadius)
     Surface(
         modifier = modifier
@@ -90,8 +101,8 @@ fun TactileCard(
             }
             .clip(shape)
             .then(
-                if (borderWidth > 0.dp && borderColor != Color.Transparent) {
-                    Modifier.border(borderWidth, borderColor, shape)
+                if (effectiveBorderWidth > 0.dp && effectiveBorderColor != Color.Transparent) {
+                    Modifier.border(effectiveBorderWidth, effectiveBorderColor, shape)
                 } else Modifier
             )
             .then(
@@ -105,7 +116,7 @@ fun TactileCard(
             ),
         shape = shape,
         color = containerColor,
-        tonalElevation = if (tokens.isAmoled) 0.dp else 1.dp
+        tonalElevation = 0.dp
     ) {
         Box(content = content)
     }
@@ -117,23 +128,23 @@ fun TactileIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-    iconTint: Color = MaterialTheme.colorScheme.onSurface,
-    size: Dp = 44.dp
+    containerColor: Color = LocalAppDesignTokens.current.iconBoxBg,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    size: Dp = 48.dp
 ) {
     IconButton(
         onClick = onClick,
         modifier = modifier
             .minimumInteractiveComponentSize()
             .size(size)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(14.dp))
             .background(containerColor)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = iconTint,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(21.dp)
         )
     }
 }
@@ -142,8 +153,8 @@ fun TactileIconButton(
 fun TactileStampPill(
     text: String,
     modifier: Modifier = Modifier,
-    backgroundColor: Color = MaterialTheme.colorScheme.primaryContainer,
-    contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    backgroundColor: Color = LocalAppDesignTokens.current.iconBoxBg,
+    contentColor: Color = MaterialTheme.colorScheme.primary,
     borderColor: Color = Color.Transparent
 ) {
     Surface(
@@ -173,7 +184,7 @@ fun TactileDashedChip(
     FilterChip(
         selected = isActive,
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.heightIn(min = 48.dp),
         label = {
             Text(
                 text = text,
@@ -191,12 +202,15 @@ fun TactileDashedChip(
                 )
             }
         } else null,
-        shape = RoundedCornerShape(LocalAppDesignTokens.current.smallCorner),
+        shape = RoundedCornerShape(999.dp),
         colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
-        )
+            containerColor = MaterialTheme.colorScheme.surface,
+            labelColor = MaterialTheme.colorScheme.onSurface,
+            selectedContainerColor = MaterialTheme.colorScheme.primary,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+        ),
+        border = null
     )
 }
 
@@ -211,7 +225,7 @@ fun TactilePillChip(
     FilterChip(
         selected = selected,
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.heightIn(min = 48.dp),
         label = {
             Text(
                 text = text,
@@ -230,10 +244,13 @@ fun TactilePillChip(
         } else null,
         shape = RoundedCornerShape(999.dp),
         colors = FilterChipDefaults.filterChipColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            labelColor = MaterialTheme.colorScheme.onSurface,
             selectedContainerColor = MaterialTheme.colorScheme.primary,
             selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
             selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
-        )
+        ),
+        border = null
     )
 }
 
@@ -254,7 +271,7 @@ fun TactileActionButton(
         animationSpec = spring(stiffness = 750f, dampingRatio = 0.8f),
         label = "btnScale"
     )
-    val shape = RoundedCornerShape(tokens.smallCorner + 2.dp)
+    val shape = RoundedCornerShape(999.dp)
 
     if (isPrimary) {
         Button(
@@ -439,8 +456,8 @@ fun SectionHeading(
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary
         )
         if (!trailingText.isNullOrBlank()) {
             Text(
@@ -486,9 +503,9 @@ fun SkeletonListPlaceholder(count: Int = 5) {
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha))
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(tokens.iconBoxBg.copy(alpha = alpha))
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -497,14 +514,14 @@ fun SkeletonListPlaceholder(count: Int = 5) {
                                 .fillMaxWidth(0.65f)
                                 .height(14.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha))
+                                .background(tokens.iconBoxBg.copy(alpha = alpha))
                         )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(0.4f)
                                 .height(11.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha * 0.8f))
+                                .background(tokens.iconBoxBg.copy(alpha = alpha * 0.8f))
                         )
                     }
                 }

@@ -18,15 +18,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
@@ -58,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.televault.aakif.ui.components.TactileActionButton
 import com.televault.aakif.ui.components.TactileCard
+import com.televault.aakif.ui.components.VaultTintedIconBox
 import com.televault.aakif.ui.theme.LocalAppDesignTokens
 
 @Composable
@@ -216,6 +220,8 @@ fun AppLockScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -229,20 +235,13 @@ fun AppLockScreen(
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(tokens.accentStart, tokens.accentEnd))),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (biometricOnly) Icons.Rounded.Fingerprint else Icons.Rounded.Lock,
-                        contentDescription = if (biometricOnly) "Biometric protection" else "Locked",
-                        tint = Color.White,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
+                VaultTintedIconBox(
+                    icon = if (biometricOnly) Icons.Rounded.Fingerprint else Icons.Rounded.Lock,
+                    contentDescription = if (biometricOnly) "Biometric protection" else "Locked",
+                    boxSize = 64.dp,
+                    cornerRadius = 18.dp,
+                    iconSize = 32.dp
+                )
                 Spacer(Modifier.height(16.dp))
                 Text(
                     text = title,

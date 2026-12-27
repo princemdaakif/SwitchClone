@@ -1,5 +1,6 @@
 package com.televault.aakif.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,16 +59,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.televault.aakif.data.model.ThemeAccentPreset
 import com.televault.aakif.ui.components.TactilePillChip
+import com.televault.aakif.ui.components.VaultTintedIconBox
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import kotlin.math.roundToInt
 
 @Composable
 fun M3SettingsGroupHeader(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.labelLarge,
+        style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 8.dp, top = 6.dp, bottom = 4.dp)
+        modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 8.dp)
     )
 }
 
@@ -74,10 +79,12 @@ fun M3SettingsGroupCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val tokens = LocalAppDesignTokens.current
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
+        color = MaterialTheme.colorScheme.surface,
+        border = if (tokens.isAmoled) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -97,7 +104,11 @@ fun M3SettingsRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     iconTint: Color = MaterialTheme.colorScheme.primary,
-    iconContainerColor: Color = iconTint.copy(alpha = 0.14f),
+    iconContainerColor: Color = if (iconTint == MaterialTheme.colorScheme.error) {
+        MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+    } else {
+        LocalAppDesignTokens.current.iconBoxBg
+    },
     trailingText: String? = null,
     showChevron: Boolean = true
 ) {
@@ -106,43 +117,36 @@ fun M3SettingsRow(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .heightIn(min = 56.dp)
+            .heightIn(min = 58.dp)
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(iconContainerColor)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+        VaultTintedIconBox(
+            icon = icon,
+            tint = iconTint,
+            containerColor = iconContainerColor
+        )
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         if (!trailingText.isNullOrBlank()) {
             Text(
                 text = trailingText,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 8.dp, end = 4.dp)
@@ -152,7 +156,8 @@ fun M3SettingsRow(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
             )
         }
     }
@@ -167,45 +172,42 @@ fun M3SettingsSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     iconTint: Color = MaterialTheme.colorScheme.primary,
-    iconContainerColor: Color = iconTint.copy(alpha = 0.14f)
+    iconContainerColor: Color = if (iconTint == MaterialTheme.colorScheme.error) {
+        MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+    } else {
+        LocalAppDesignTokens.current.iconBoxBg
+    }
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .heightIn(min = 56.dp)
+            .heightIn(min = 58.dp)
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(iconContainerColor)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+        VaultTintedIconBox(
+            icon = icon,
+            tint = iconTint,
+            containerColor = iconContainerColor
+        )
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
@@ -214,8 +216,8 @@ fun M3SettingsSwitchRow(
 @Composable
 fun M3SettingsDivider() {
     HorizontalDivider(
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-        modifier = Modifier.padding(start = 68.dp, end = 16.dp)
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        modifier = Modifier.padding(start = 70.dp, end = 16.dp)
     )
 }
 
@@ -255,12 +257,17 @@ fun <T> M3OptionPickerBottomSheet(
                     val selected = item == selectedOption
                     val itemSub = optionSubtitle(item)
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (selected) LocalAppDesignTokens.current.iconBoxBg
+                        else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(18.dp))
                             .clickable {
                                 onSelect(item)
                                 onDismiss()
@@ -443,6 +450,8 @@ fun M3DeviceNameBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {
@@ -457,7 +466,7 @@ fun M3DeviceNameBottomSheet(
                 onValueChange = { draft = it },
                 label = { Text("Device Name") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("settings_device_name_input")
@@ -465,6 +474,7 @@ fun M3DeviceNameBottomSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = onDismiss,
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) { Text("Cancel") }
                 Button(
@@ -473,6 +483,7 @@ fun M3DeviceNameBottomSheet(
                         onDismiss()
                     },
                     enabled = draft.trim().isNotEmpty(),
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) { Text("Save") }
             }
@@ -499,11 +510,13 @@ fun M3VaultRecoveryBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                VaultTintedIconBox(icon = Icons.Rounded.Key)
                 Text("Vault Recovery Key", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             }
             Text(
@@ -522,7 +535,7 @@ fun M3VaultRecoveryBottomSheet(
                 label = { Text("Password or 12-word phrase") },
                 singleLine = false,
                 maxLines = 3,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -531,19 +544,22 @@ fun M3VaultRecoveryBottomSheet(
                     onClick = {
                         onExportIndex(recoveryDraft.trim())
                         onDismiss()
-                    }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("Export Index") }
                 TextButton(
                     enabled = recoveryDraft.trim().length >= 6,
                     onClick = {
                         onRestoreIndex(recoveryDraft.trim())
                         onDismiss()
-                    }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("Recover Index") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = onDismiss,
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) { Text("Cancel") }
                 Button(
@@ -554,6 +570,7 @@ fun M3VaultRecoveryBottomSheet(
                         onSaveKey(cleaned, type)
                         onDismiss()
                     },
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) { Text("Save Key") }
             }

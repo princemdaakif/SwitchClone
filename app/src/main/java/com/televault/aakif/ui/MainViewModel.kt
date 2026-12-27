@@ -1920,6 +1920,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     settingsRepo.saveVaultRecoverySecret(secret, recoveryType)
                     _detectedRemoteMasterIndex.value = null
+                    refreshGalleryAndVaultIndex(remoteList = _remoteBackups.value)
+                    refreshRemoteBackups()
                     refreshCleanerScan()
                     refreshStorageMetrics()
                     _uiNotice.value = "Recovered $count vault item(s) from Telegram Saved Messages!"
@@ -2079,6 +2081,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshGalleryAndVaultIndex(remoteList = _remoteBackups.value)
                 refreshRemoteBackups()
                 refreshCleanerScan()
+                autoSyncMasterIndexIfKeyAvailable()
                 checkAndOfferFreeUpSpace()
             }.onFailure { err ->
                 lastFailedTransferDirection = TransferDirection.BACKUP
@@ -2330,6 +2333,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _uiNotice.value = "Resumed and completed ${manifest.originalFileName.ifBlank { manifest.backupId }}"
                 TeleVaultStatusWidget.refreshAll(context, System.currentTimeMillis(), true)
+                autoSyncMasterIndexIfKeyAvailable()
                 if (showCompletionCleanup) checkAndOfferFreeUpSpace()
                 true
             },
@@ -2830,6 +2834,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiNotice.value = "Rename failed — reverted to ${entry.originalFileName}"
             }.onSuccess {
                 _optimisticVaultOverrides.update { it - entry.backupId }
+                autoSyncMasterIndexIfKeyAvailable()
             }
         }
     }
@@ -2847,6 +2852,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiNotice.value = "Move failed — reverted"
             }.onSuccess {
                 _optimisticVaultOverrides.update { it - entry.backupId }
+                autoSyncMasterIndexIfKeyAvailable()
             }
         }
     }
@@ -2875,6 +2881,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val next = !entry.isLocked
             vaultDao.setLocked(entry.backupId, next)
+            autoSyncMasterIndexIfKeyAvailable()
             _uiNotice.value = if (next) "Moved to Locked Folder" else "Removed from Locked Folder"
         }
     }
@@ -3084,6 +3091,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun autoSyncMasterIndexIfKeyAvailable() {
+        val s = settings.value
+        if (!s.telegramLinked || s.telegramSessionToken.isBlank()) return
+        val secret = resolveSavedVaultPassword()
+        if (secret.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            MasterIndexRecoveryEngine.exportEncryptedIndex(context, db, secret)
+                .onSuccess { indexFile ->
+                    if (indexFile.length() > 0L) {
+                        syncMasterIndexToTelegramInBackground(indexFile)
+                    }
+                }
+        }
+    }
+
     fun restoreFromLocalMasterIndex(secret: String) {
         viewModelScope.launch {
             val file = MasterIndexRecoveryEngine.getLocalIndexFile(context)
@@ -3093,7 +3115,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             MasterIndexRecoveryEngine.importEncryptedIndex(file, db, secret)
                 .onSuccess { count ->
+                    refreshGalleryAndVaultIndex(remoteList = _remoteBackups.value)
                     refreshCleanerScan()
+                    refreshStorageMetrics()
                     _uiNotice.value = "Recovered $count vault item(s) from master index"
                 }
                 .onFailure { err ->

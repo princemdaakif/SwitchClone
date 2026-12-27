@@ -1,5 +1,6 @@
 package com.televault.aakif.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,6 +64,7 @@ import com.televault.aakif.backup.RestoreQueueEntry
 import com.televault.aakif.backup.TransferQueueStatus
 import com.televault.aakif.data.local.CloudBackupRunEntity
 import com.televault.aakif.ui.theme.AmberBadge
+import com.televault.aakif.ui.theme.LocalAppDesignTokens
 import com.televault.aakif.ui.theme.MintSuccess
 import com.televault.aakif.util.Formatters
 
@@ -123,8 +126,9 @@ fun BackupQueueBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(bottom = 24.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -273,7 +277,9 @@ fun BackupQueueBottomSheet(
                                         }
                                         IconButton(
                                             onClick = { onDismissRestore(item) },
-                                            modifier = Modifier.testTag("queue_dismiss_restore_${item.backupId}")
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("queue_dismiss_restore_${item.backupId}")
                                         ) {
                                             Icon(
                                                 Icons.Rounded.Close,
@@ -366,7 +372,10 @@ fun BackupQueueBottomSheet(
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
-                                        IconButton(onClick = { onDismissRun(run) }) {
+                                        IconButton(
+                                            onClick = { onDismissRun(run) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
                                             Icon(
                                                 Icons.Rounded.Close,
                                                 contentDescription = "Remove from queue",
@@ -432,7 +441,10 @@ fun BackupQueueBottomSheet(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    IconButton(onClick = { onDismissRestore(item) }) {
+                                    IconButton(
+                                        onClick = { onDismissRestore(item) },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
                                         Icon(
                                             Icons.Rounded.Close,
                                             contentDescription = "Clear completed restore",
@@ -562,20 +574,15 @@ private fun LiveSpeedDashboardCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.16f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Speed,
-                            contentDescription = "Live transfer speed",
-                            tint = accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    VaultTintedIconBox(
+                        icon = Icons.Rounded.Speed,
+                        contentDescription = "Live transfer speed",
+                        containerColor = accent.copy(alpha = 0.16f),
+                        tint = accent,
+                        boxSize = 36.dp,
+                        cornerRadius = 10.dp,
+                        iconSize = 18.dp
+                    )
                     Column {
                         Text(
                             text = currentSpeedLabel,

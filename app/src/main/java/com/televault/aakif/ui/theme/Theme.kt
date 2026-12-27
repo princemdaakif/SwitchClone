@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -34,14 +35,16 @@ import com.televault.aakif.data.model.ThemeMode
 
 @Immutable
 data class AppDesignTokens(
-    val cardCorner: Dp = 18.dp,
+    val cardCorner: Dp = 20.dp,
     val smallCorner: Dp = 12.dp,
     val horizontalPadding: Dp = 16.dp,
-    val sectionSpacing: Dp = 12.dp,
+    val sectionSpacing: Dp = 14.dp,
     val animationsEnabled: Boolean = true,
     val isAmoled: Boolean = false,
+    val isDark: Boolean = false,
     val accentStart: Color = BrandBlue,
-    val accentEnd: Color = BrandIndigo
+    val accentEnd: Color = BrandIndigo,
+    val iconBoxBg: Color = LightSurfaceAlt
 )
 
 val LocalAppDesignTokens = staticCompositionLocalOf { AppDesignTokens() }
@@ -60,11 +63,19 @@ fun TeleVaultTheme(
     }
     val isAmoled = settings.themeMode == ThemeMode.AMOLED
 
-    val accentColor = remember(settings.accentPreset, settings.customAccentArgb) {
-        if (settings.accentPreset == ThemeAccentPreset.CUSTOM) {
-            Color(settings.customAccentArgb)
-        } else {
-            Color(settings.accentPreset.colorArgb)
+    val accentColor = remember(settings.accentPreset, settings.customAccentArgb, useDark) {
+        when {
+            settings.accentPreset == ThemeAccentPreset.CUSTOM -> {
+                val base = Color(settings.customAccentArgb)
+                if (useDark) lerp(base, Color.White, 0.28f) else base
+            }
+            settings.accentPreset == ThemeAccentPreset.AZURE -> {
+                if (useDark) BrandBlueDark else BrandBlue
+            }
+            else -> {
+                val base = Color(settings.accentPreset.colorArgb)
+                if (useDark) lerp(base, Color.White, 0.34f) else base
+            }
         }
     }
 
@@ -72,6 +83,7 @@ fun TeleVaultTheme(
         useDark,
         isAmoled,
         settings.dynamicColorEnabled,
+        settings.accentPreset,
         accentColor
     ) {
         if (settings.dynamicColorEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -79,64 +91,90 @@ fun TeleVaultTheme(
             if (isAmoled) {
                 dynamic.copy(
                     background = Color.Black,
-                    surface = Color(0xFF0A0D12),
-                    surfaceVariant = Color(0xFF141922),
-                    outline = Color(0xFF202836),
-                    outlineVariant = Color(0xFF1A212C)
+                    surface = Color(0xFF0A0D14),
+                    surfaceContainer = Color(0xFF0F131E),
+                    surfaceContainerLow = Color(0xFF0A0D14),
+                    surfaceContainerHigh = Color(0xFF151B2B),
+                    surfaceContainerHighest = Color(0xFF1C2336),
+                    surfaceVariant = Color(0xFF182034),
+                    outline = Color(0xFF232C44),
+                    outlineVariant = Color(0xFF1A2236)
                 )
-            } else dynamic
+            } else {
+                dynamic
+            }
         } else if (useDark) {
-            val primaryTone = lerp(accentColor, Color.White, 0.22f)
-            val containerTone = lerp(accentColor, Color.Black, 0.72f)
-            val onContainerTone = lerp(accentColor, Color.White, 0.80f)
-            val secondaryTone = lerp(accentColor, BrandSky, 0.45f)
+            val primaryTone = accentColor
+            val onPrimaryTone = if (primaryTone.luminance() > 0.35f) DarkOnAccent else Color.White
+            val iconBoxTone = if (isAmoled) Color(0xFF1A2136) else DarkSurfaceAlt
+            val containerTone = lerp(primaryTone, DarkSurface, 0.72f)
+            val onContainerTone = lerp(primaryTone, Color.White, 0.76f)
+            val bg = if (isAmoled) Color.Black else DarkBg
+            val surface = if (isAmoled) Color(0xFF0D111C) else DarkSurface
+            val hairline = if (isAmoled) Color(0xFF20283E) else DarkHairline
             darkColorScheme(
                 primary = primaryTone,
-                onPrimary = Color.White,
+                onPrimary = onPrimaryTone,
                 primaryContainer = containerTone,
                 onPrimaryContainer = onContainerTone,
-                secondary = secondaryTone,
-                onSecondary = Color(0xFF04222B),
-                secondaryContainer = if (isAmoled) Color(0xFF0E1D2B) else Color(0xFF163447),
-                onSecondaryContainer = Color(0xFFCFF4FC),
+                secondary = primaryTone,
+                onSecondary = onPrimaryTone,
+                secondaryContainer = iconBoxTone,
+                onSecondaryContainer = primaryTone,
                 tertiary = VioletAccent,
                 onTertiary = Color.White,
-                background = if (isAmoled) Color.Black else DarkBg,
+                background = bg,
                 onBackground = DarkInk,
-                surface = if (isAmoled) Color(0xFF0B0E14) else DarkSurface,
+                surface = surface,
                 onSurface = DarkInk,
-                surfaceVariant = if (isAmoled) Color(0xFF141923) else DarkSurfaceAlt,
+                surfaceVariant = iconBoxTone,
                 onSurfaceVariant = DarkInkMuted,
-                outline = if (isAmoled) Color(0xFF222A38) else DarkHairline,
-                outlineVariant = if (isAmoled) Color(0xFF1A202B) else DarkHairline,
+                surfaceContainerLowest = bg,
+                surfaceContainerLow = surface,
+                surfaceContainer = surface,
+                surfaceContainerHigh = iconBoxTone,
+                surfaceContainerHighest = Color(0xFF2C3656),
+                outline = hairline,
+                outlineVariant = hairline,
                 error = CrimsonError,
-                errorContainer = Color(0xFF451A1A)
+                errorContainer = Color(0xFF451A1A),
+                onErrorContainer = Color(0xFFFCA5A5)
             )
         } else {
-            val containerTone = lerp(accentColor, Color.White, 0.86f)
-            val onContainerTone = lerp(accentColor, Color.Black, 0.65f)
-            val secondaryTone = lerp(accentColor, BrandSky, 0.50f)
+            val iconBoxTone = LightSurfaceAlt
+            val containerTone = if (settings.accentPreset == ThemeAccentPreset.AZURE) {
+                LightSurfaceAlt
+            } else {
+                lerp(accentColor, Color.White, 0.86f)
+            }
+            val onContainerTone = lerp(accentColor, LightInk, 0.55f)
             lightColorScheme(
                 primary = accentColor,
                 onPrimary = Color.White,
                 primaryContainer = containerTone,
                 onPrimaryContainer = onContainerTone,
-                secondary = secondaryTone,
+                secondary = accentColor,
                 onSecondary = Color.White,
-                secondaryContainer = lerp(secondaryTone, Color.White, 0.84f),
-                onSecondaryContainer = lerp(secondaryTone, Color.Black, 0.68f),
+                secondaryContainer = iconBoxTone,
+                onSecondaryContainer = accentColor,
                 tertiary = VioletAccent,
                 onTertiary = Color.White,
                 background = LightBg,
                 onBackground = LightInk,
                 surface = LightSurface,
                 onSurface = LightInk,
-                surfaceVariant = LightSurfaceAlt,
+                surfaceVariant = iconBoxTone,
                 onSurfaceVariant = LightInkMuted,
+                surfaceContainerLowest = LightSurface,
+                surfaceContainerLow = LightSurface,
+                surfaceContainer = LightSurface,
+                surfaceContainerHigh = Color(0xFFF5F7FC),
+                surfaceContainerHighest = iconBoxTone,
                 outline = LightHairline,
                 outlineVariant = LightHairline,
                 error = CrimsonError,
-                errorContainer = Color(0xFFFEE2E2)
+                errorContainer = Color(0xFFFEE2E2),
+                onErrorContainer = Color(0xFF7F1D1D)
             )
         }
     }
@@ -144,32 +182,34 @@ fun TeleVaultTheme(
     val shapes = remember(settings.compactUi) {
         if (settings.compactUi) {
             Shapes(
-                small = RoundedCornerShape(8.dp),
-                medium = RoundedCornerShape(12.dp),
-                large = RoundedCornerShape(14.dp),
-                extraLarge = RoundedCornerShape(18.dp)
+                small = RoundedCornerShape(10.dp),
+                medium = RoundedCornerShape(14.dp),
+                large = RoundedCornerShape(18.dp),
+                extraLarge = RoundedCornerShape(22.dp)
             )
         } else {
             Shapes(
-                small = RoundedCornerShape(10.dp),
-                medium = RoundedCornerShape(16.dp),
+                small = RoundedCornerShape(12.dp),
+                medium = RoundedCornerShape(18.dp),
                 large = RoundedCornerShape(22.dp),
-                extraLarge = RoundedCornerShape(28.dp)
+                extraLarge = RoundedCornerShape(26.dp)
             )
         }
     }
 
-    val designTokens = remember(settings.compactUi, settings.animationsEnabled, isAmoled, accentColor) {
+    val designTokens = remember(settings.compactUi, settings.animationsEnabled, isAmoled, useDark, accentColor, colorScheme) {
         val endAccent = lerp(accentColor, BrandIndigo, 0.45f)
         AppDesignTokens(
-            cardCorner = if (settings.compactUi) 12.dp else 18.dp,
-            smallCorner = if (settings.compactUi) 8.dp else 12.dp,
+            cardCorner = if (settings.compactUi) 16.dp else 22.dp,
+            smallCorner = if (settings.compactUi) 10.dp else 12.dp,
             horizontalPadding = if (settings.compactUi) 12.dp else 16.dp,
-            sectionSpacing = if (settings.compactUi) 8.dp else 12.dp,
+            sectionSpacing = if (settings.compactUi) 10.dp else 14.dp,
             animationsEnabled = settings.animationsEnabled,
             isAmoled = isAmoled,
+            isDark = useDark,
             accentStart = accentColor,
-            accentEnd = endAccent
+            accentEnd = endAccent,
+            iconBoxBg = colorScheme.secondaryContainer
         )
     }
 

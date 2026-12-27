@@ -2,17 +2,27 @@ package com.televault.aakif
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.room.Room
 import com.televault.aakif.backup.AppDataBackupManager
 import com.televault.aakif.backup.EncryptedVaultPrefs
+import com.televault.aakif.backup.MasterIndexRecoveryEngine
+import com.televault.aakif.backup.MediaIndexSyncEngine
 import com.televault.aakif.backup.NetworkAdaptationEngine
 import com.televault.aakif.backup.PendingCloudActionQueue
 import com.televault.aakif.backup.PerAppBackupConfig
+import com.televault.aakif.backup.SavedMessagesCaptionFormatter
+import com.televault.aakif.backup.TelegramRemoteBackupSummary
+import com.televault.aakif.data.local.AppDatabase
+import com.televault.aakif.data.local.CloudBackupRunEntity
+import com.televault.aakif.data.local.CloudFolderEntity
+import com.televault.aakif.data.local.CloudVaultEntryEntity
 import com.televault.aakif.data.model.NetworkPerformanceMode
 import com.televault.aakif.data.model.WhatsAppBackupSchedule
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -203,5 +213,195 @@ class VaultUpgradeTests {
                 timestampMillis = dec2026Millis
             )
         )
+    }
+
+    @Test
+    fun mediaIndexSyncEngine_excludesAndPurgesMasterIndexFromVaultEntriesAndRuns() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val vaultDao = db.cloudVaultDao()
+            val backupDao = db.cloudBackupDao()
+
+            // Simulate legacy 0 B TV_MASTER_INDEX rows left over from earlier app versions
+            vaultDao.upsert(
+                CloudVaultEntryEntity(
+                    backupId = SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID,
+                    originalFileName = "televault_master_index.tvidx",
+                    totalPlainSizeBytes = 0L,
+                    totalEncryptedSizeBytes = 0L
+                )
+            )
+            backupDao.upsertBackupRun(
+                CloudBackupRunEntity(
+                    backupId = SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID,
+                    originalFileName = "televault_master_index.tvidx",
+                    createdAtMillis = 1_700_000_000_000L,
+                    backupMode = "INDEX",
+                    categoriesCsv = "",
+                    itemCount = 1,
+                    skippedUnchangedCount = 0,
+                    deduplicatedCount = 0,
+                    plainSizeBytes = 0L,
+                    encryptedSizeBytes = 0L,
+                    plainArchiveSha256 = "",
+                    manifestFileId = "",
+                    manifestMessageId = 0L,
+                    partsJson = "[]",
+                    manifestJson = "",
+                    status = "COMPLETED"
+                )
+            )
+
+            val syncedCount = MediaIndexSyncEngine.syncVaultEntries(
+                db = db,
+                localRuns = listOf(
+                    CloudBackupRunEntity(
+                        backupId = "BKP_USER_01",
+                        originalFileName = "Notes.pdf",
+                        createdAtMillis = 1_700_000_100_000L,
+                        backupMode = "SELECTIVE",
+                        categoriesCsv = "DOCUMENTS",
+                        itemCount = 1,
+                        skippedUnchangedCount = 0,
+                        deduplicatedCount = 0,
+                        plainSizeBytes = 4096L,
+                        encryptedSizeBytes = 4124L,
+                        plainArchiveSha256 = "sha_notes",
+                        manifestFileId = "",
+                        manifestMessageId = 10L,
+                        partsJson = "[]",
+                        manifestJson = "",
+                        status = "COMPLETED"
+                    )
+                ),
+                remoteBackups = listOf(
+                    TelegramRemoteBackupSummary(
+                        backupId = SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID,
+                        originalFileName = "televault_master_index.tvidx",
+                        createdAtMillis = 1_700_000_200_000L,
+                        deviceName = "Test Device",
+                        backupMode = "INDEX",
+                        categories = emptyList(),
+                        itemCount = 1,
+                        plainArchiveSizeBytes = 0L,
+                        plainArchiveSha256 = "",
+                        totalEncryptedBytes = 0L,
+                        manifestFileId = "",
+                        manifestMessageId = 99L,
+                        parts = emptyList()
+                    ),
+                    TelegramRemoteBackupSummary(
+                        backupId = "BKP_USER_02",
+                        originalFileName = "Holiday.jpg",
+                        createdAtMillis = 1_700_000_300_000L,
+                        deviceName = "Test Device",
+                        backupMode = "MEDIA",
+                        categories = listOf("PHOTOS"),
+                        itemCount = 1,
+                        plainArchiveSizeBytes = 123_456L,
+                        plainArchiveSha256 = "sha_holiday",
+                        totalEncryptedBytes = 123_484L,
+                        manifestFileId = "",
+                        manifestMessageId = 100L,
+                        parts = emptyList(),
+                        libraryCategoryId = "PHOTOS"
+                    )
+                )
+            )
+
+            assertEquals(2, syncedCount)
+            assertNull(vaultDao.getById(SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID))
+            assertNull(backupDao.getBackupRun(SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID))
+            val activeIds = vaultDao.getActiveEntriesList().map { it.backupId }.toSet()
+            assertEquals(setOf("BKP_USER_01", "BKP_USER_02"), activeIds)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun masterIndexRecoveryEngine_exportsNonZeroEncryptedTvidx_andRestoresAfterReinstall() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        MasterIndexRecoveryEngine.getLocalIndexFile(context).delete()
+
+        val dbBeforeReinstall = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dbAfterReinstall = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val vaultDao1 = dbBeforeReinstall.cloudVaultDao()
+            vaultDao1.upsertFolder(
+                CloudFolderEntity(
+                    folderPath = "/Docs",
+                    displayName = "Docs",
+                    parentPath = "/",
+                    createdAtMillis = 1_700_000_000_000L
+                )
+            )
+            vaultDao1.upsert(
+                CloudVaultEntryEntity(
+                    backupId = "BKP_RESTORE_1",
+                    originalFileName = "Passport_Scan.pdf",
+                    virtualFolderPath = "/Docs",
+                    mimeType = "application/pdf",
+                    categoryId = "DOCUMENTS",
+                    totalPlainSizeBytes = 512_000L,
+                    totalEncryptedSizeBytes = 512_028L,
+                    sha256 = "abc_passport_sha",
+                    createdAtMillis = 1_700_000_050_000L,
+                    dateModifiedMillis = 1_700_000_050_000L
+                )
+            )
+            // Even if a stray master index entry existed, export must never embed it
+            vaultDao1.upsert(
+                CloudVaultEntryEntity(
+                    backupId = SavedMessagesCaptionFormatter.MASTER_INDEX_BACKUP_ID,
+                    originalFileName = "televault_master_index.tvidx",
+                    totalPlainSizeBytes = 0L
+                )
+            )
+
+            val secret = "correct-horse-battery-staple"
+            val exportResult = MasterIndexRecoveryEngine.exportEncryptedIndex(context, dbBeforeReinstall, secret)
+            assertTrue("Export should succeed", exportResult.isSuccess)
+            val exportedFile = exportResult.getOrThrow()
+            assertTrue("televault_master_index.tvidx must exist", exportedFile.exists())
+            assertTrue("televault_master_index.tvidx must not be 0 B", exportedFile.length() > 35L)
+
+            // Wrong recovery secret must fail decryption
+            val wrongSecretImport = MasterIndexRecoveryEngine.importEncryptedIndex(
+                exportedFile,
+                dbAfterReinstall,
+                "wrong-secret"
+            )
+            assertTrue("Wrong key should reject decryption", wrongSecretImport.isFailure)
+
+            // Correct secret restores folders and entries cleanly after reinstall
+            val restoreResult = MasterIndexRecoveryEngine.importEncryptedIndex(
+                exportedFile,
+                dbAfterReinstall,
+                secret
+            )
+            assertTrue("Restore should succeed", restoreResult.isSuccess)
+            assertEquals(1, restoreResult.getOrThrow())
+
+            val restoredFolders = dbAfterReinstall.cloudVaultDao().getFoldersList()
+            val restoredEntries = dbAfterReinstall.cloudVaultDao().getActiveEntriesList()
+            assertEquals(listOf("/Docs"), restoredFolders.map { it.folderPath })
+            assertEquals(1, restoredEntries.size)
+            assertEquals("BKP_RESTORE_1", restoredEntries.first().backupId)
+            assertEquals("Passport_Scan.pdf", restoredEntries.first().originalFileName)
+            assertEquals(512_000L, restoredEntries.first().totalPlainSizeBytes)
+        } finally {
+            dbBeforeReinstall.close()
+            dbAfterReinstall.close()
+            MasterIndexRecoveryEngine.getLocalIndexFile(context).delete()
+        }
     }
 }
